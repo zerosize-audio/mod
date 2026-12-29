@@ -376,7 +376,7 @@ position, so a lost, late or torn read is detected.
 | Linux, x86-64 | 106 million, 0 | 0 | 0.1 / 0.9 µs | 0.4 / 1.6 µs |
 
 - **No memory was allocated** while reading or writing on any system.
-- A writer killed in mid-write was replaced by a new one with the same name, everywhere. A second writer with a name in use
+- A killed writer was replaced by a new one with the same name, on every system outside the sandbox. A second writer with a name in use
   is refused, which is how duplicate ids are caught (tried on Linux).
 - Inside the sandbox, `/tmp` and `/Users/Shared` were refused and the per-user folder worked. Two different sandboxed apps
   could not see each other, as expected.
