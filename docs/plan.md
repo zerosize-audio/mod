@@ -1,0 +1,134 @@
+# zerosize-xmod: plan
+
+Builds what [design.md](design.md) describes. Per-synth hooks are in [synths.md](synths.md).
+
+**Two deliverables of equal weight:** the SDK (three crates), and the **`xmod-integrate` skill** that adds it to a plugin.
+Neither is finished until the skill, used alone, has put the SDK into a synth it was not written from.
+
+## Order
+
+```
+0 Host tests ───────────────────────────────────────┐
+1 Core ─► 2 Link + page ─► 3 Heliosyn + skill draft ─► 4 VXT ─► 5 First release ─► 6 Roll-out by skill ─► 7 Depth
+```
+
+Step 0 needs a Mac and the hosts. Everything up to step 3 can start without it.
+
+## Step 0. Host tests
+
+A small test plugin that opens shared memory, writes a ring and logs song positions. No SDK code needed.
+
+| # | Task | Done when |
+|---|---|---|
+| 0.1 | Shared memory between two instances in Logic, Live, Bitwig (each hosting mode) and REAPER, macOS and Windows | Table: host × `shm_open` / temp file / nothing |
+| 0.2 | The ring under load on Apple silicon | No torn reads in 10 minutes at full speed |
+| 0.3 | Song position under latency compensation, in each host | Offset between two tracks is known and constant, or the host is listed as LATE |
+| 0.4 | Does a host save a plugin whose routes were edited from another plugin? | Table per host |
+
+**If shared memory fails in a host,** it uses the temp-file link. If that fails too, the host is listed as unsupported.
+The API does not change either way.
+
+## Step 1. Core: `zerosize-xmod`
+
+| # | Task | Done when |
+|---|---|---|
+| 1.1 | Workspace, CI on macOS, Windows and Linux, Rust 1.88 | CI is green |
+| 1.2 | `ports!`, `Modulate`, `Share`, infos, roles, units | Forgetting a port or a voice field fails to compile (compile-fail tests) |
+| 1.3 | Route maths: depth, curves, amounts, clamp, glides, soft limiter, MUTE ALL | Unit tests, including non-finite input |
+| 1.4 | `Engine`: folding, `glide_ms`, resampling to the engine's rate, sources made from output and MIDI | No allocation or lock while rendering, checked by a test allocator |
+| 1.5 | Loopback link with the fixed delay | Random host order and block sizes give identical output |
+| 1.6 | **Conformance tests**, one function every plugin calls | Each deliberately broken toy synth is caught: silent source, dead destination, changed id, unlisted parameter, output changed when unrouted |
+| 1.7 | Two example instruments without a plugin framework: a native one, and one with fake "firmware" that hides its values in memory | Both pass 1.6. They are also the skill's test subjects |
+
+## Step 2. Link and page: `zerosize-xmod-link`, `zerosize-xmod-ui`
+
+| # | Task | Done when |
+|---|---|---|
+| 2.1 | Registry, unique ids, duplicate detection, heartbeat, crash recovery | Killing a process frees its slot in 5 s; a duplicated instance gets a new id |
+| 2.2 | Lanes, `wanted`, the 64-lane limit | Three processes: one source moves two receivers |
+| 2.3 | Routes, amounts, edit requests, UNDO | The third process edits a route between the other two |
+| 2.4 | Versions side by side | Builds with an older and a newer layout run together; the page says NEEDS UPDATE |
+| 2.5 | Fuzz the segment reader | An hour of random memory: no crash, no out-of-range read |
+| 2.6 | The page: grid, route list, ALL, SPREAD, meters, only colours from the active skin | Snapshot in every skin; usable at 1280 × 960 with one to ten synths |
+
+## Step 3. Heliosyn, and the first draft of the skill
+
+Done together on purpose: **every step taken in Heliosyn is written into the skill as it happens.**
+
+| # | Task | Done when |
+|---|---|---|
+| 3.1 | Heliosyn: eight destinations, all sources, Ext In, XMOD tab, macros | Conformance passes; bit-identical unrouted; one LFO moves every open Heliosyn |
+| 3.2 | Heliosyn: every remaining parameter is a port or `NotShared` | Conformance |
+| 3.3 | Skill draft: `SKILL.md`, `native.md`, `timing.md`, `page.md`, templates, scripts | Its examples compile as doc tests |
+| 3.4 | Marketplace and plugin files, install instructions in the README | `claude plugin validate` passes; installs from the repo |
+| 3.5 | **Skill test A:** the native example with its XMOD code removed; a fresh agent has only the skill | Conformance passes in 3 of 3 runs; also run without the skill, to compare |
+
+## Step 4. VXT
+
+The hooks are found and tried in a scratch copy. This step makes them real.
+
+| # | Task | Done when |
+|---|---|---|
+| 4.1 | Find the per-block hook for the COSM filter cutoff, as was done for pitch | Cutoff follows a route 1378 times a second, or this is shown to be impossible |
+| 4.2 | Hooks in the emulator: matrix, pitch, oscillator taps; one shared stop list with the HD editor | Output unchanged unrouted, in exact-timing mode |
+| 4.3 | Check the OS version at start-up | Another OS falls back to the five controllers |
+| 4.4 | Settle what is unexplained: MFX1, and the change at zero depth | Fixed, or documented with its cause |
+| 4.5 | All sources, with switched-off parts at zero; number of voice slots confirmed | Conformance |
+| 4.6 | 78 matrix destinations, pitch and cutoff, Ext In at audio rate, XMOD tab, macros | Conformance on x86-64 and Apple silicon; CPU within 1 % of a core unrouted |
+| 4.7 | Skill: `firmware.md` and `troubleshooting.md` from this work | Its examples compile; every problem met in step 4 is listed with its fix |
+| 4.8 | **Skill test B:** the fake-firmware example; the agent must find hidden sources itself | Conformance passes in 3 of 3 runs |
+
+## Step 5. First release
+
+| # | Task | Done when |
+|---|---|---|
+| 5.1 | VXT and Heliosyn together in each host from step 0 | A Heliosyn LFO moves all; VXT modulates Heliosyn's filter at audio rate; the delay is constant |
+| 5.2 | Freeze layout version 1 | Written down, with a test that fails if it changes |
+| 5.3 | Release crates and skill as 1.0 with one version number, then the two synths | Tagged; both synths depend on the tag |
+
+## Step 6. Roll-out by skill
+
+**The skill does these integrations.** A fresh agent gets the skill and the synth's repo, nothing else. Where it gets stuck,
+the skill is corrected first, then the synth.
+
+| Order | Synth | What it tests in the skill | Extra work |
+|---|---|---|---|
+| 1 | digicore | Audio-thread engine, odd rate, no envelopes or LFOs | Small audio-rate inputs |
+| 2 | K5000RS | Partly firmware, per-block registers | Find the envelopes in the FR30 firmware |
+| 3 | Bluebox | Tight CPU, analog volts | Find LFOs and envelopes in DSP memory; measure volt scales |
+| 4 | eight-rs | A C++ engine behind an interface | FSVR fork: finish the prototype, add taps, report latency |
+| Any time after your decision | Gizmo | A repo whose own rules forbid the obvious hook | Find LFOs and envelopes in firmware memory |
+
+**Each is done when** conformance passes, unrouted output is bit-identical, and the synth's page in synths.md matches the code.
+
+**The skill is done when** digicore or a later synth was integrated by the skill with no help beyond product decisions.
+
+## Step 7. Depth
+
+Voice-to-voice routes, Aligned mode, scenes, host-bus link. Then a guide for third-party plugins, tested with the skill on
+a plugin that does not use `zerosize-ui`.
+
+## Where the work lands
+
+| Repo | What | When |
+|---|---|---|
+| `mod` | Crates, skill, examples, docs | Steps 1, 2 and 3.3 onwards |
+| `ui` | Modulation ring on `Knob`; anything the grid needs | Step 2.6 |
+| Each synth's repo | Its `Modulate`, hooks, XMOD tab | Steps 3, 4 and 6; one branch per synth |
+| FSVR fork | Offset inputs and taps | Step 6 |
+
+## Needed from you
+
+| What | For | When |
+|---|---|---|
+| A Mac, and a Windows machine, with the hosts installed | Step 0, 5.1 | As early as possible: it is the largest unknown |
+| Write access to the synth repos, one at a time | Steps 3, 4 and 6 | Step 3 |
+| Roland's OS 2.02 available to the tests, outside the repo | Step 4 | Step 4 |
+| A yes or no to Gizmo's exception | Gizmo | Before Gizmo |
+
+## What could change the plan
+
+- **No shared memory in Logic or another big host:** the temp-file link moves into step 2, and possibly the host-bus link too.
+- **VXT's cutoff has no fast hook:** VXT ships with cutoff at 50 to 90 updates a second, and the page shows that rate.
+- **The skill fails a test twice for the same reason:** the SDK's API is probably at fault. Change it before layout 1 is frozen
+  in step 5.

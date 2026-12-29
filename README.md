@@ -5,7 +5,10 @@ shows the sources and destinations of every synth running, and connects any of t
 
 ![XMOD page mockup](docs/xmod.png)
 
-**Status: design only.** There is no crate yet. The project is `zerosize-xmod`; the repository is `mod`.
+**Status: design complete, nothing built.** There is no crate or skill yet. The project is `zerosize-xmod`; the repository is `mod`.
 
-- [docs/design.md](docs/design.md): the overall design, the research behind it and the build order
+It will ship as two things: the crates, and a **skill** that teaches a coding agent to add XMOD to any Rust plugin.
+
+- [docs/plan.md](docs/plan.md): the work, step by step, with a check for each
+- [docs/design.md](docs/design.md): the overall design and the research behind it
 - [docs/synths.md](docs/synths.md): what each synth can modulate and publish, and where it hooks in

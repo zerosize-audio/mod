@@ -1,6 +1,7 @@
 # zerosize-xmod: overall design
 
-Status: proposal, 2026-12-29. Per-synth detail is in [synths.md](synths.md).
+Status: design complete, 2026-12-29, except one decision about Gizmo (section 15). Per-synth detail is in
+[synths.md](synths.md), the work in [plan.md](plan.md).
 
 ## 1. Summary
 
@@ -143,11 +144,12 @@ What the synths' code adds:
 
 ## 5. The trait
 
-Two sketches compiled on Rust 1.100, edition 2024: one of the whole trait, before roles were added, and one of the
-declaration rules below. The combination shown here has not been compiled as one piece.
+The API below compiled as one piece on Rust 1.100, edition 2024, and ran with three toy synths and an in-process link: a
+route to one synth, a route to ALL made from a third synth's page, and a feedback loop. That checked its shape only; timing
+and shared memory were not part of it. The declaration rules further down were tried in a separate sketch.
 
 ```rust
-pub trait Modulate: Sized {
+pub trait Modulate: Sized + 'static {
     type Source: Ports;                                      // an enum: every oscillator, envelope, LFO…
     type Dest: Ports;                                        // an enum: every parameter
 
@@ -160,32 +162,60 @@ pub trait Modulate: Sized {
 }
 
 /// Implemented only by the `ports!` macro, which writes the enum and `ALL` from one list.
-pub trait Ports: Copy + Eq + 'static { const ALL: &'static [Self]; }
+pub trait Ports: Copy + Eq + 'static { const ALL: &'static [Self]; fn index(self) -> usize; }
 
 pub enum Share<T> { Shared(T), NotShared { id: PortId, why: &'static str } }
 
-pub struct SourceInfo { pub id: PortId, pub name: &'static str, pub rate: Rate, pub scope: Scope, pub bipolar: bool,
-                        pub role: Option<SourceRole> }
-pub struct DestInfo   { pub id: PortId, pub name: &'static str, pub rate: Rate, pub scope: Scope,
+pub struct SourceInfo { pub id: PortId, pub group: &'static str, pub name: &'static str, pub rate: Rate, pub scope: Scope,
+                        pub fold: Fold, pub glide_ms: f32, pub bipolar: bool, pub role: Option<SourceRole> }
+pub struct DestInfo   { pub id: PortId, pub group: &'static str, pub name: &'static str, pub rate: Rate, pub scope: Scope,
                         pub unit: Unit, pub max_depth: f32, pub role: Option<DestRole> } // several may share a role
 
 pub enum Rate  { Control, Audio }
 pub enum Scope { Global, Voice }
+pub enum Fold  { Newest, Sum }                               // how voices become one signal
 pub enum Unit  { Normalized, Semitones, Octaves, Cycles, LinearFm, Gain, Sample }
+pub struct Voice { pub slot: u8, pub key: u8, pub channel: u8 }
 
 impl<M: Modulate> ModBlock<'_, M> {
-    pub fn audio(&self, d: M::Dest) -> Option<&[f32]>;       // None: nothing routed, keep the fast path
-    pub fn control(&self, d: M::Dest, frame: usize) -> f32;  // for engines that poll once per tick
-    pub fn wanted(&self, s: M::Source) -> bool;              // is anyone listening to this source?
-    pub fn tap(&mut self, s: M::Source, offset: usize, samples: &[f32]);
-}
-
-/// How samples get between instances. Synths never see this.
-pub trait Link: Send {
-    fn publish(&mut self, lane: LaneKey, at: FrameTime, samples: &[f32]);
-    fn fetch(&mut self, lane: LaneKey, at: FrameTime, out: &mut [f32]) -> Fetch; // Ready | Late | Gone
+    pub fn frames(&self) -> usize;
+    pub fn audio(&self, d: M::Dest, v: Option<Voice>) -> Option<&[f32]>;       // None: not routed, keep the fast path
+    pub fn control(&self, d: M::Dest, v: Option<Voice>, frame: usize) -> f32;  // for engines that poll once per tick
+    pub fn wanted(&self, s: M::Source) -> bool;                                // is anyone listening to this source?
+    pub fn tap(&mut self, s: M::Source, v: Option<Voice>, offset: usize, samples: &[f32]);
+    pub fn hold(&mut self, s: M::Source, v: Option<Voice>, value: f32);        // one control value for this block
 }
 ```
+
+### Using it in a plugin
+
+An instance has two halves, so the audio path never touches the page or saved state:
+
+```rust
+let (mut engine, panel) = studio.join::<MySynth>(&info, saved_state);
+
+// Engine: moves to whichever thread renders, audio or worker. Never blocks, never allocates after `prepare`.
+engine.prepare(max_frames);
+engine.render(&mut synth, clock, &notes, macros, [left, right]);
+
+// Panel: stays with the plugin and its editor. Edits routes, draws the page, saves.
+panel.connect((source_instance, "lfo1"), Target::Port("cutoff"), 1.5);
+let state = panel.save();
+```
+
+`Clock` is the song position of the block's **input**, playing, and the host's and engine's rates. A plugin that renders on
+a worker sends that position along with the block. `notes` are plain MIDI key, channel, velocity and frame.
+
+**Several voices, one signal.** Firmware picks the voices, so a synth passes the slot and key with each tap. The SDK folds
+them: **Newest** follows the last note played (LFOs, envelopes); **Sum** adds all voices (oscillators). If one key sounds
+several voices, Newest takes the first one tapped. In v1 every voice of a receiver gets the same offset. Section 10 adds
+voice-to-voice routes, and the `Voice` argument is already in the trait so that synths will not change for it.
+
+**Stepped values.** Some firmware updates slowly; VXT's envelopes step every 11 ms. The source states that as `glide_ms`
+and the SDK ramps between steps, which delays that source by the same time.
+
+**Under the trait** is `Link`: publish a lane at a position, fetch one at a position, and get ready, late or gone. Shared
+memory, the test loopback and a later host bus are three versions of it. Synths never see it.
 
 ### Nothing can be left out
 
@@ -215,11 +245,11 @@ Why this shape:
 - **`wanted`** means publishing costs nothing until somebody listens.
 - **Port ids are permanent**, like parameter ids. Projects store them.
 - **Roles are all a synth needs for one-to-all.** The SDK resolves them; the engine sees an ordinary offset.
-- **`Link` is separate**, so shared memory, a host bus and a test loopback are interchangeable.
 
 ### Values
 
-`heard = clamp(base + host_mod + Σ depth × amount × curve(source))`, where `amount` is 1 except on routes to ALL.
+`heard = clamp(base + host_mod + Σ depth × amount × curve(source))`, where `amount` is 1 except on routes to ALL. Curves
+in v1: linear, squared, S, and each one inverted. Depth changes glide over 10 ms; a new or removed route fades over 5 ms.
 
 Destinations use musical units: octaves for cutoff, semitones for pitch, a ratio for thru-zero FM. A
 route then means the same thing on every synth. Switches and lists are not destinations in v1. Non-finite
@@ -295,6 +325,8 @@ registry (one per user)              instance segment (one per plugin instance)
 - **One writer per segment.** Only the owner writes its lanes. The exceptions are in the registry: claiming
   a slot and `wanted` flags, all single atomics.
 - **One to all costs the source nothing extra.** It writes one lane; every receiver reads the same one.
+- **Fixed limits per instance:** 64 lanes and 256 routes. Lanes are handed out when somebody listens, so an unused synth uses
+  none; at 64 the page shows NO LANE on the new route. All lanes in use take 8 MiB.
 - **Rings hold history**, 32,768 frames per lane (0.68 s at 48 kHz, 128 KiB), read by absolute position.
   The reader checks after copying that the writer did not lap it.
 - **Lanes run at the host's sample rate.** Control lanes store one value per 32 frames, so theirs
@@ -307,6 +339,13 @@ registry (one per user)              instance segment (one per plugin instance)
   back when the source does.
 - **Data from other processes is untrusted:** indices are masked, lengths are checked, access is limited to
   the same user.
+
+**Different versions together.** Synths are released separately, so two of them will often carry different SDK versions:
+
+- The registry's header (id, name, layout version) never changes. A synth can always see that another one is there.
+- Additions keep the layout version. Readers skip port roles, units and fields they do not know.
+- A breaking change raises it. The page then lists that synth as **NEEDS UPDATE** instead of hiding it. Breaking changes wait
+  for a major release, and all seven synths are rebuilt for it.
 
 **Where the memory lives**, first that works: `shm_open` or a named Windows mapping; then a mapped file in
 the process's temp directory. The second reaches only plugins in the same sandbox. The UI says which one is
@@ -347,21 +386,24 @@ it would not work with the target's window closed.
 - What an instance stores (section 3) is one versioned JSON string in one persisted field. Older plugin versions
   ignore it.
 - Names default to `VXT 1`, `VXT 2` and can be edited on the page.
-- Routes belong to the project, not to the patch, so changing presets keeps them. (Open question 1.)
+- Routes belong to the project, not to the patch, so changing presets keeps them. A patch cannot
+  name another instance in someone else's project, so saving routes there would break them.
 
 ## 10. Voices (later)
 
 Most of these synths let firmware allocate voices, so "voice 3" means nothing outside one instance. Voice
 lanes are therefore tagged with the MIDI key and channel. A per-voice route matches the same key on the
-receiver; if there is none, it uses the source's newest voice. Up to 8 voice lanes are published per source.
+receiver; if there is none, it uses the source's newest voice. Up to 8 voice lanes are published per source, out of the 64.
 
 ## 11. Crates
 
 | Crate | Contents | Depends on |
 |---|---|---|
-| `zerosize-xmod` | Trait, ports, units, route maths, resampling, test loopback | std |
+| `zerosize-xmod` | Trait, ports, units, route maths, resampling, test loopback, conformance tests | std |
 | `zerosize-xmod-link` | Shared memory, registry, clock, edit requests | `libc`, `windows-sys` |
 | `zerosize-xmod-ui` | The XMOD page, drawn in the host synth's skin | `zerosize-ui` |
+
+The fourth deliverable is the integration skill (section 13).
 
 - Minimum Rust 1.88, the lowest of the synths that state one.
 - MIT OR Apache-2.0, so it can go into the GPL synths (VXT, eight-rs, digicore) and the permissive ones.
@@ -383,23 +425,60 @@ ring yet, though the public `paint_ring` can draw one.
 6. **One unique id per instance** (section 9).
 7. **The XMOD page uses the synth's active skin.** No fixed colours; checked with a snapshot in each skin.
 
-## 13. Build order
+## 13. The integration skill
 
-| Step | Work | Done when |
+**The SDK ships with a skill that adds it to another plugin.** It is as much a product as the crates: most of the work in
+each synth is finding hooks and proving that nothing changed, and that is knowledge, not code.
+
+**Who it is for:** a coding agent, or a person, adding XMOD to any Rust instrument or effect: first the synths here, later
+other people's. It must work for a plugin that does not use `zerosize-ui`, which then has no page of its own but is
+fully usable from every other synth's page.
+
+**What it does, in order.** Each step ends in a check that a script or test decides, not the agent's own opinion:
+
+| Step | Work | Ends when |
 |---|---|---|
-| **0. Spikes** | Shared memory inside Logic, Live, Bitwig (each hosting mode) and REAPER; ring on Apple silicon; song position under latency compensation | Table of host × transport filled in |
-| **1. Core** | `zerosize-xmod`, loopback, `zerosize-xmod-link`, roles, edit requests, completeness tests | Three test plugins in separate processes: one source moves two receivers, edited from the third |
-| **2. XMOD and pilots** | The page; Heliosyn and VXT at control rate | One Heliosyn LFO moves every open Heliosyn and VXT, edited from any of them; bit-identical without routes |
-| **3. Audio rate** | Audio lanes and resampling: Heliosyn destinations, VXT external input | Measured delay is constant in every supported host |
-| **4. Roll-out** | Gizmo, Bluebox, digicore, eight-rs, K5000RS | Each passes the shared conformance tests |
-| **5. Depth** | Voices, scenes, Aligned mode, host-bus link | |
+| 1. Survey | Find render thread, engine rate, block size, latency, voices, theme, saved state | The survey form is filled in, with file and line for each answer |
+| 2. Baseline | Record the plugin's output before any change | Reference renders exist and repeat exactly |
+| 3. Inventory | List every parameter, oscillator, envelope and LFO | Every one is a port, or `NotShared` with a reason |
+| 4. Hooks | Choose the point for each port, highest tier first (section 5) | Each port has a hook, a unit and a scale |
+| 5. Wire | `ports!`, `Modulate`, `join`, clock, saved state, four macros | It builds, and output still equals the baseline |
+| 6. Prove | Run the conformance tests | All pass |
+| 7. Page | Add the XMOD tab | A snapshot in each of the plugin's skins |
+| 8. Report | What is shared, what is not and why, cost, what was not checked | Written into the plugin's docs |
 
-**Why those pilots:** Heliosyn already sums audio-rate modulation into eight destinations per voice, so it proves the
-SDK with the least engine work. VXT is the most used synth in the family and the hardest kind, a whole emulated
-computer, so what works there will work for the rest.
+**What is in it**
 
-**Scenes** (step 5) are saved states of the whole matrix with a morph between them, so a composition can change how the
-synths influence each other. Each synth would store its own part, as with routes.
+```
+.claude-plugin/marketplace.json         makes this repo installable as a plugin source
+plugins/zerosize-xmod/
+  .claude-plugin/plugin.json            same version number as the crates
+  skills/xmod-integrate/
+    SKILL.md                            the eight steps and the hard rules; short
+    references/
+      native.md                         engines written in Rust or C++
+      firmware.md                       emulated synths: finding destinations and sources in original code
+      timing.md                         workers, latency, resamplers, song position
+      page.md                           the XMOD tab, themes, plugins without zerosize-ui
+      troubleshooting.md                symptom, cause, fix
+    templates/                          survey form, port enums, conformance test, CI job
+    scripts/                            compare renders; list parameters that have no port
+  evals/                                tasks that measure whether the skill works
+```
+
+`firmware.md` holds the method that found VXT's hooks: distinct rates and levels, memory comparison between copies of one
+snapshot, then tracing the instruction that wrote the difference.
+
+**How it stays true**
+
+- Every Rust example in the skill is compiled as a doc test of the SDK, so an API change breaks CI.
+- Skill and crates share a version, and the skill checks which version the plugin depends on.
+- **It is tested by use.** An agent that has only the skill integrates plugins it has not seen; the conformance tests decide
+  whether it worked. The same task without the skill is the comparison.
+- Hard rules it must repeat: never write modulation into registers or patches, never commit firmware or ROMs, follow the
+  target repo's own agent instructions, and stop and ask when those forbid a hook (as Gizmo's do).
+
+A trial package with this layout passes `claude plugin validate`. The skill itself is not written yet.
 
 ## 14. Risks
 
@@ -414,11 +493,24 @@ synths influence each other. Each synth would store its own part, as with routes
 | Mapped files on macOS may stall on disk writes | Measure in step 0; prefer `shm_open` |
 | Upstream nih-plug is unmaintained | No dependency on it |
 
-## 15. Open questions
+## 15. Decisions
 
-1. **Routes and presets:** should routes stay with the project, as proposed, or be saved in patches?
-2. **Gizmo's rule:** do you accept chip-level modulation as an exception?
-3. **FSVR:** a zerosize-audio fork, or a contribution upstream? eight-rs needs one of them.
+Settled here so that work can start. Say so if you want any of them otherwise.
+
+| Question | Decision | Why |
+|---|---|---|
+| Do routes live in the project or in patches? | The project | A patch cannot name instances in another project |
+| FSVR fork or upstream? | A zerosize-audio fork, with the change offered upstream | eight-rs does not have to wait for someone else |
+| How do voices become one signal? | Newest or Sum, chosen per source | Firmware voice numbers mean nothing to other synths |
+| Which synths go first? | Heliosyn proves the SDK; VXT is the first release | Heliosyn needs the least work, VXT has the most users |
+| Is third-party use in scope? | The trait, link and skill allow it; support starts after the seven synths | The layout must be stable first |
+
+**Still yours to decide: Gizmo's Iron Rule.** Its AGENTS.md forbids bypassing the firmware. The proposal is one exception:
+modulation may be added as an extra input to the emulated chip, while firmware and registers stay untouched. Until you approve
+it, Gizmo publishes sources and accepts modulation only through its existing audio input.
+
+**Not known until step 0 of the plan:** whether shared memory works inside sandboxed macOS hosts. The design has a fallback
+for that (section 7), so it changes what is supported, not the API.
 
 [bitwig]: https://bitwig.com/userguide/latest/vst_plug-in_handling_and_options
 [juce]: https://forum.juce.com/t/singleton-instance-shared-between-plugin-instances/39867

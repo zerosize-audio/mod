@@ -11,11 +11,11 @@ twice. File names and lines refer to the commits in the last section and will dr
 |---|---|---|---|---|---|---|
 | Heliosyn | Worker | 44.1 kHz | ~1600 fr | 8 per voice, audio rate | Small | Pilot |
 | VXT | Worker | 44.1 kHz | 1024 fr | All 78 matrix destinations; pitch at 1378 Hz | Audio input and oscillator taps | Pilot |
-| Gizmo | Worker | 44.1 kHz | ≥512 fr | Chip registers per voice | Medium | 3 |
-| Bluebox | Worker | 48 kHz, analog 96–768 kHz | ~1600 fr | 8 control voltages per voice | Medium | 4 |
-| digicore | Audio thread | 121 kHz | ~32 fr | Speed, filter, volume | Medium | 5 |
+| Gizmo | Worker | 44.1 kHz | ≥512 fr | Chip registers per voice | Medium | After the Iron Rule decision |
+| Bluebox | Worker | 48 kHz, analog 96–768 kHz | ~1600 fr | 8 control voltages per voice | Medium | 5 |
+| digicore | Audio thread | 121 kHz | ~32 fr | Speed, filter, volume | Medium | 3 |
 | eight-rs | Audio thread | 48 kHz | Not reported | 8 controllers, 7-bit | Small FSVR change, prototyped | 6 |
-| K5000RS | Worker | 44.1 kHz | ≥512 fr | Pitch, cutoff, amp per voice, 1.4 kHz | Small to medium | 7 |
+| K5000RS | Worker | 44.1 kHz | ≥512 fr | Pitch, cutoff, amp per voice, 1.4 kHz | Small to medium | 4 |
 
 ### Roles, for routes to ALL
 
@@ -125,8 +125,8 @@ word points to the next.
 
 Envelope order: pitch, time/PW, formant/fat and amp for OSC 1; the same four for OSC 2; two for COSM 1; two for COSM 2; TVA.
 
-- **LFOs and envelopes need no stop.** The host reads them from memory between blocks. They step every 11 ms, so the SDK
-  should smooth them.
+- **LFOs and envelopes need no stop.** The host reads them from memory between blocks. They step every 11 ms, so
+  their `glide_ms` is 11.
 - **Oscillators need two stops,** because all voices share the two buffers. `894f2800` renders one oscillator of any type;
   its object is in `r4` there. At `894f28b6`, its only exit, the buffer is ready, before COSM.
 
@@ -259,7 +259,7 @@ The FS1R's **formant frequencies** are the prize: no other synth here can let an
 engine already computes all of them.
 
 **Work list**
-1. Fork FSVR, or contribute the change upstream. The submodule points to `musicastudio/FSVR`.
+1. Fork FSVR into zerosize-audio and offer the change upstream. The submodule points to `musicastudio/FSVR`.
 2. A new `Device` call and C function that take the offset buffers and return taps. FSVR keeps its internals private.
 3. Report the resampler's delay to the host. It is missing today, and alignment would be off without it.
 
