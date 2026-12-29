@@ -1,35 +1,115 @@
-# zerosize-mod: overall design
+# zerosize-xmod: overall design
 
 Status: proposal, 2026-12-29. Per-synth detail is in [synths.md](synths.md).
 
 ## 1. Summary
 
-- **A synth implements one trait, `Modulate`.** It lists its sources and destinations and renders a
-  block with modulation offsets supplied. It knows nothing about other plugins.
-- **The receiver owns every connection.** A route lives in the destination plugin, is saved in its
-  state, and pulls from a source. Nobody writes into another plugin.
-- **Shared memory carries the signals**, in one versioned layout. Statics cannot do it: each synth is
-  its own library with its own copy of every static, and some hosts isolate plugins in processes.
-- **Every sample is stamped with its song position**, and the receiver reads at a fixed delay. That
-  makes the result independent of the order in which the host runs the plugins.
-- **Modulation is an offset added after the firmware**, at the emulated chip or analog stage. The
-  patch never changes, and with no routes the output must be bit-identical to today's.
+The goal: every running synth behaves like part of one studio. Any source can move any destination, on one synth
+or on **all of them at once**, and the synths can influence each other in loops.
 
-The one cost you will notice: an audio-rate route arrives **about one host buffer late**, unless the
-receiver reports extra latency to cancel it (section 5).
+- **Every synth gets the same new page, XMOD.** It shows the sources and destinations of every active synth and
+  edits any connection, including one between two other synths (section 3).
+- **One source can drive everything.** A route to **ALL** reaches every synth running, and synths opened later join.
+- **A synth implements one trait, `Modulate`.** It lists its ports and renders a block with offsets supplied. It
+  knows nothing about other plugins.
+- **Shared memory carries the signals**, in one versioned layout. Statics cannot do it: each synth is its own
+  library with its own copy of every static, and some hosts isolate plugins in processes.
+- **Every sample is stamped with its song position**, and receivers read at a fixed delay. That makes the result
+  independent of the order in which the host runs the plugins.
+- **Modulation is an offset added after the firmware**, at the emulated chip or analog stage. The patch never
+  changes, and with no routes the output must be bit-identical to today's.
+
+The one cost you will notice: an audio-rate route arrives **about one host buffer late**, unless the receiver
+reports extra latency to cancel it (section 6).
 
 ## 2. Scope
 
 | Stage | What works |
 |---|---|
-| Start | Cross-modulation between instances at control rate; global parameters shared by all instances |
+| Start | XMOD page; one-to-one and one-to-all routes at control rate; macros shared by the whole studio |
 | Next | Audio-rate routes between any two synths that have an audio-rate destination |
-| Later | Per-voice routes, aligned mode, host-bus transport, third-party plugins |
+| Later | Per-voice routes, aligned mode, scenes, host-bus transport, third-party plugins |
 
-Not in scope: SpaceLab (not Rust), changing another plugin's patch or its host parameters, and
-modulation between computers.
+Synths: VXT, Heliosyn, Gizmo, Bluebox, digicore, eight-rs and K5000RS.
 
-## 3. What the research says
+Not in scope: SpaceLab (not Rust), ZS-16, changing another plugin's patch or its host parameters, and modulation
+between computers.
+
+## 3. The XMOD page
+
+![XMOD page, opened in VXT](xmod.png)
+
+*Mockup with invented routes, in the `zerosize-ui` style.* All seven synths already use that kit, and its canvas is
+1280 × 960 by default, so the page is written once and each synth adds a tab. (The
+tab bars drawn here are simplified. Gizmo already has 13 pages, so its bar needs a second look.)
+
+**The grid** has a row for each synth as a source and a column for each as a destination. A cell shows the routes
+between that pair, with a live level. The diagonal is a synth modulating itself. More than six synths scroll.
+
+| | To one synth | To ALL |
+|---|---|---|
+| **From one synth** | An ordinary route | One source moves every synth |
+| **From ALL** | The sum of every other synth moves one | Not offered |
+
+**Below the grid** are the routes in the selected cell: source, destination, depth, curve, mute. A route to ALL also
+has one amount per synth, which may be negative or off.
+
+**It wears the synth's own theme.** The page takes every colour from the skin the synth installed
+(`zerosize_ui::Skin::current`) and defines none of its own, so it follows a skin change too. Other synths are told apart
+by name, never by colour. Here is the same page in Bluebox:
+
+![The same XMOD page in Bluebox, Blueprint skin](xmod-blueprint.png)
+
+**It is the same page everywhere.** An edit made in VXT appears in Heliosyn's page, and works for a route between
+Gizmo and Bluebox.
+
+### One to all
+
+"Cutoff" is a different port on every synth, so a route to ALL aims at a **role**. Each synth says which of its ports
+play it:
+
+| Role | Unit | Role | Unit |
+|---|---|---|---|
+| PITCH | Semitones | LEVEL | Gain |
+| CUTOFF | Octaves | PAN | Normalized |
+| RESONANCE | Normalized | AUDIO IN | Sample |
+| SHAPE (wave, formant, pulse width) | Normalized | | |
+
+- A synth without that role is skipped, and the page says so.
+- The source synth itself is left out by default. It can be included.
+- **NEW SYNTHS JOIN** (on by default) makes a synth opened later take part at 100 %.
+- **SPREAD** delays each synth a little more than the one before it, by time or by note value, so one LFO rolls
+  through the studio as a wave. It costs nothing: the ring buffers already hold the history.
+- Sources have roles too (AUDIO, LEVEL, GATE, VELOCITY, NOTE, LFO, ENV). **From ALL** sums one of them over every
+  other synth, for example everyone's level ducking the bass.
+
+### Sources every synth has
+
+The SDK makes these from the output and MIDI, so no engine work is needed: **AUDIO, LEVEL** (envelope follower),
+**GATE, VELOCITY, NOTE**, and **MACRO 1–4**. Everything else, such as real LFOs and oscillators, comes from the engine.
+
+### Who stores what
+
+There is one matrix on screen, but no central file, because a plugin has no project to write to. Each part is saved
+by a synth that must exist for it to work:
+
+| Item | Saved in | If that synth is deleted |
+|---|---|---|
+| Route to one synth | The destination | The route goes with it |
+| Route to ALL | The source | The route goes with it |
+| A synth's own amount in a route to ALL | That synth | Only its amount goes |
+
+**Editing another synth.** The page never writes into another plugin. It posts a request in its own shared segment;
+the synth that stores the route applies it on its background thread and publishes its new table. If two pages edit
+the same route, the last request wins. UNDO sends the reverse request.
+
+**Safety.** Loops are allowed (section 6). Each destination clamps the sum of everything it receives, audio sums pass
+a soft limiter, and MUTE ALL ROUTES silences the whole matrix from any synth.
+
+**To check:** a synth edited from another synth's page has changed state its host was not told about. Hosts normally
+collect state from every plugin on save, but one might not offer to save on close.
+
+## 4. What the research says
 
 | Finding | Consequence |
 |---|---|
@@ -41,23 +121,24 @@ modulation between computers.
 | CLAP `steady_time` "may be specific to this plugin instance" ([process.h][clap-process]) | It cannot be the shared clock |
 | CLAP has non-destructive modulation: heard value is `param_value + param_mod` ([events.h][clap-events]) | Same semantics here, so host and SDK modulation add up |
 | Max for Live does not support `send~`/`receive~` between devices ([docs][m4l]) | Nobody offers this reliably for free; the delay has to be explicit |
-| iceoryx2 is a mature Rust shared-memory pub/sub ([repo][iox]) | Considered, not chosen: section 6 |
+| iceoryx2 is a mature Rust shared-memory pub/sub ([repo][iox]) | Considered, not chosen: section 7 |
 
 I found no VST3 equivalent of CLAP modulation in the titles of the VST3 change history; the individual
 pages were not read. The synths all ship as VST3, so host modulation is not a base to build on.
 
 What the synths' code adds:
 
-- **Five of the eight public synths render on a worker thread ahead of the output**: Bluebox, Heliosyn,
+- **Five of the seven synths render on a worker thread ahead of the output**: Bluebox, Heliosyn,
   K5000RS, Gizmo and VXT. Their latency is 512 to about 1600 frames. Modulation belongs on the
   worker's timeline, not in `process()`.
 - **Host parameters are mostly the wrong entry point.** They become MIDI CC or SysEx for emulated
   firmware: 7-bit, and as slow as about 3 ms (Bluebox) to 10 ms (K5000RS) per change.
 - **The synths use different vendored copies of nih-plug.** The SDK therefore must not depend on `nih_plug`.
 
-## 4. The trait
+## 5. The trait
 
-A sketch of this compiled (edition 2024, on Rust 1.100) and ran against a toy synth.
+A sketch of this compiled (edition 2024, on Rust 1.100) and ran against a toy synth. The `role` fields were added
+later and have not been compiled.
 
 ```rust
 pub trait Modulate {
@@ -68,9 +149,10 @@ pub trait Modulate {
     fn render(&mut self, block: &mut ModBlock<'_>, out: [&mut [f32]; 2]);
 }
 
-pub struct Source { pub id: PortId, pub name: &'static str, pub rate: Rate, pub scope: Scope, pub bipolar: bool }
+pub struct Source { pub id: PortId, pub name: &'static str, pub rate: Rate, pub scope: Scope, pub bipolar: bool,
+                    pub role: Option<SourceRole> }
 pub struct Dest   { pub id: PortId, pub name: &'static str, pub rate: Rate, pub scope: Scope,
-                    pub unit: Unit, pub max_depth: f32 }
+                    pub unit: Unit, pub max_depth: f32, pub role: Option<DestRole> } // several may share a role
 
 pub enum Rate  { Control, Audio }
 pub enum Scope { Global, Voice }
@@ -97,11 +179,12 @@ Why this shape:
 - **`None` when unrouted** lets each engine keep its current optimised path.
 - **`wanted`** means publishing costs nothing until somebody listens.
 - **Port ids are permanent**, like parameter ids. Projects store them.
+- **Roles are all a synth needs for one-to-all.** The SDK resolves them; the engine sees an ordinary offset.
 - **`Link` is separate**, so shared memory, a host bus and a test loopback are interchangeable.
 
 ### Values
 
-`heard = clamp(base + host_mod + Σ depth × curve(source))`
+`heard = clamp(base + host_mod + Σ depth × amount × curve(source))`, where `amount` is 1 except on routes to ALL.
 
 Destinations use musical units: octaves for cutoff, semitones for pitch, a ratio for thru-zero FM. A
 route then means the same thing on every synth. Switches and lists are not destinations in v1. Non-finite
@@ -115,7 +198,7 @@ samples read from another plugin become 0.
 | 1 | Offset at a chip register or voice field | 1–3 kHz | LFO, envelope and global routes |
 | 2 | Offset inside the sample loop | Every sample | FM, filter FM, AM |
 
-## 5. Time
+## 6. Time
 
 This is the hard part, and it decides whether audio-rate routes sound right.
 
@@ -162,21 +245,25 @@ shows LATE. The audio thread never waits.
 **Offline render.** Repeatable only if the host still runs tracks in step. If a source is itself not
 repeatable, neither is the result (VXT documents that its output varies from run to run).
 
-## 6. Shared memory
+## 7. Shared memory
 
 ```
 registry (one per user)              instance segment (one per plugin instance)
   magic, layout version                magic, layout version, instance id
-  128 slots: id, group, name,          port table (names, units, rates)
-    process, heartbeat, wanted         clock: song position, rate, playing
-  32 global parameters                 lane pool: ring buffers of f32
+  128 slots: id, studio, name,         port table (names, units, rates, roles)
+    process, heartbeat, wanted         route table, with a revision number
+                                       outbox: edit requests to other instances
+                                       clock: song position, rate, playing
+                                       lane pool: ring buffers of f32
 ```
 
 - **One writer per segment.** Only the owner writes its lanes. The exceptions are in the registry: claiming
-  a slot, `wanted` flags and global values, all single atomics.
+  a slot and `wanted` flags, all single atomics.
+- **One to all costs the source nothing extra.** It writes one lane; every receiver reads the same one.
 - **Rings hold history**, 32,768 frames per lane (0.68 s at 48 kHz, 128 KiB), read by absolute position.
   The reader checks after copying that the writer did not lap it.
-- **Lanes run at the host's sample rate.** Control lanes store one value per 32 frames. The publisher
+- **Lanes run at the host's sample rate.** Control lanes store one value per 32 frames, so theirs
+  reach back 21 s, which is what SPREAD uses. The publisher
   band-limits; the receiver converts to its engine's rate. If two rates differ (two DAWs), audio routes
   are refused and control routes still work.
 - **A background thread per instance** maps memory, sends the heartbeat and finds sources. The audio and
@@ -199,53 +286,54 @@ not been tested.
 still write the ring, clock and discovery, and take on a larger dependency in every plugin. Its README also
 lists macOS and Windows as tier 2.
 
-## 7. Global parameters
+## 8. Global parameters
 
-32 named values shared by every instance in a group, for example `Brightness` or `Macro 1`.
+A global parameter is a **macro routed to ALL**. Each synth has four macros, and they are sources like any other:
 
-- Any instance can **follow** a global: it becomes an ordinary control-rate source with a depth.
-- Any instance's panel can **set** one; the last write wins.
-- One instance can **drive** a global from a source, such as an LFO. The panel shows who drives it.
-- Each instance saves the name and value of the globals it uses. On load, a value already live wins;
-  otherwise the first instance restores it.
+- Turn `MACRO 1` on any page and every synth follows, each by its own amount.
+- Macros are host parameters of their synth, so one automation lane can move the whole studio.
+- Another source can drive a macro, so an LFO can play it.
+- A macro lives in its synth's saved state and disappears with that synth.
 
-"System-wide" needs one limit: two open projects would otherwise fight over the same values. So each
-instance belongs to a **group**, `Default` unless changed, and sees only that group.
+By default there is **one studio for the whole system**, across tracks and hosts. An instance can be moved to a
+separately named studio, for two open projects that should not touch each other.
 
-Setting another plugin's real host parameter is left out. nih-plug sets parameters through the editor's
-context, so it would not work with the target's window closed.
+Setting another plugin's own host parameters is left out. nih-plug sets parameters through the editor's context, so
+it would not work with the target's window closed.
 
-## 8. Identity and saved state
+## 9. Identity and saved state
 
 - Each instance has a random 128-bit id, saved in its state. Routes refer to `(instance id, port id)`.
 - **Duplicated tracks** produce two instances with one id. The second to register takes a new id and
   remembers its origin. Routes to the old id keep pointing at the first.
-- Routes are one versioned JSON string in one persisted field. Older plugin versions ignore it.
-- Routes belong to the project, not to the patch, so changing presets keeps them. (Open question 2.)
+- What an instance stores (section 3) is one versioned JSON string in one persisted field. Older plugin versions
+  ignore it.
+- Names default to `VXT 1`, `VXT 2` and can be edited on the page.
+- Routes belong to the project, not to the patch, so changing presets keeps them. (Open question 1.)
 
-## 9. Voices (later)
+## 10. Voices (later)
 
 Most of these synths let firmware allocate voices, so "voice 3" means nothing outside one instance. Voice
 lanes are therefore tagged with the MIDI key and channel. A per-voice route matches the same key on the
 receiver; if there is none, it uses the source's newest voice. Up to 8 voice lanes are published per source.
 
-## 10. Crates
+## 11. Crates
 
 | Crate | Contents | Depends on |
 |---|---|---|
-| `zerosize-mod` | Trait, ports, units, route maths, resampling, test loopback | std |
-| `zerosize-mod-link` | Shared memory, registry, clock, globals | `libc`, `windows-sys` |
-| `zerosize-mod-ui` | Routing popover, source list, knob ring | `zerosize-ui` |
+| `zerosize-xmod` | Trait, ports, units, route maths, resampling, test loopback | std |
+| `zerosize-xmod-link` | Shared memory, registry, clock, edit requests | `libc`, `windows-sys` |
+| `zerosize-xmod-ui` | The XMOD page, drawn in the host synth's skin | `zerosize-ui` |
 
 - Minimum Rust 1.88, the lowest of the synths that state one.
-- MIT OR Apache-2.0, so it can go into the GPL synths (eight-rs, digicore, ZS-16) and the permissive ones.
+- MIT OR Apache-2.0, so it can go into the GPL synths (VXT, eight-rs, digicore) and the permissive ones.
 - Each plugin passes in plain numbers (position, playing, rate, maximum buffer) instead of nih-plug types.
 - A C interface to the same layout can come later for other languages. The layout is versioned from day one.
 
-UI: `zerosize-ui` has popovers, lists, sliders and LEDs for a routing editor. Its knob has no modulation
+UI: `zerosize-ui` has the lists, sliders, meters and small knobs that XMOD needs, but no grid of routes. Its knob has no modulation
 ring yet, though the public `paint_ring` can draw one.
 
-## 11. Rules for every synth
+## 12. Rules for every synth
 
 1. **No routes, no change.** Output is bit-identical to the version without the SDK, checked in CI.
 2. **Offsets are added after the register or field, never written into it.** Firmware rewrites registers, and
@@ -253,38 +341,43 @@ ring yet, though the public `paint_ring` can draw one.
 3. **Only `ModBlock` in the render path:** no allocation, locks or system calls.
 4. **Emulation stays pure.** Gizmo's AGENTS.md forbids bypassing the firmware. Modulation there is an extra
    input to the chip, like a wire soldered to a pin. That exception needs your approval in its AGENTS.md.
+5. **The XMOD page uses the synth's active skin.** No fixed colours; checked with a snapshot in each skin.
 
-## 12. Build order
+## 13. Build order
 
 | Step | Work | Done when |
 |---|---|---|
 | **0. Spikes** | Shared memory inside Logic, Live, Bitwig (each hosting mode) and REAPER; ring on Apple silicon; song position under latency compensation | Table of host × transport filled in |
-| **1. Core** | `zerosize-mod`, loopback, `zerosize-mod-link`, globals | Two test plugins exchange control signals across processes |
-| **2. Pilots** | K5000RS and Heliosyn, control rate, minimal UI | An LFO in one moves the cutoff of the other; bit-identical without routes |
-| **3. Audio rate** | Audio lanes and resampling in both pilots | Measured delay is constant in every supported host |
-| **4. Roll-out** | Gizmo, Bluebox, digicore, then ZS-16, VXT and eight-rs | Each passes the shared conformance tests |
-| **5. Depth** | Voices, Aligned mode, host-bus link | |
+| **1. Core** | `zerosize-xmod`, loopback, `zerosize-xmod-link`, roles, edit requests | Three test plugins in separate processes: one source moves two receivers, edited from the third |
+| **2. XMOD and pilots** | The page; Heliosyn and VXT at control rate | One Heliosyn LFO moves every open Heliosyn and VXT, edited from any of them; bit-identical without routes |
+| **3. Audio rate** | Audio lanes and resampling: Heliosyn destinations, VXT external input | Measured delay is constant in every supported host |
+| **4. Roll-out** | Gizmo, Bluebox, digicore, eight-rs, K5000RS | Each passes the shared conformance tests |
+| **5. Depth** | Voices, scenes, Aligned mode, host-bus link | |
 
-**Why those pilots:** both are permissively licensed, both have per-voice hooks after the firmware, and K5000RS
-exposes real LFOs. Heliosyn already sums audio-rate modulation into eight destinations per voice, so the SDK
-adds to an existing sum.
+**Why those pilots:** Heliosyn already sums audio-rate modulation into eight destinations per voice, so it proves the
+SDK with the least engine work. VXT is the most used synth in the family and the hardest kind, a whole emulated
+computer, so what works there will work for the rest.
 
-## 13. Risks
+**Scenes** (step 5) are saved states of the whole matrix with a morph between them, so a composition can change how the
+synths influence each other. Each synth would store its own part, as with routes.
+
+## 14. Risks
 
 | Risk | Plan |
 |---|---|
 | Sandboxed macOS hosts block shared memory | Step 0; temp-file fallback; host bus as a last resort |
 | Hosts that render tracks ahead (REAPER, possibly others) | Show LATE; document the setting; host-bus link |
+| VXT's voice code is Roland's and unmapped | Find the hook before promising more than its five controllers ([synths.md](synths.md#vxt-pilot)) |
+| One-to-all makes feedback easy to create | Clamps, limiter, MUTE ALL ROUTES; LEVEL to ALL starts at a low depth |
 | CPU: Bluebox runs at only about 1.7× real time, per its README | Offsets only where routed; no extra oversampling |
 | Mapped files on macOS may stall on disk writes | Measure in step 0; prefer `shm_open` |
 | Upstream nih-plug is unmaintained | No dependency on it |
 
-## 14. Open questions
+## 15. Open questions
 
-1. **Groups:** is one `Default` group right, or should each project get its own? Hosts give plugins no reliable
-   project id, so automatic separation would be a guess.
-2. **Routes and presets:** should routes stay with the project, as proposed, or be saved in patches?
-3. **Gizmo's rule:** do you accept chip-level modulation as an exception?
+1. **Routes and presets:** should routes stay with the project, as proposed, or be saved in patches?
+2. **Gizmo's rule:** do you accept chip-level modulation as an exception?
+3. **FSVR:** a zerosize-audio fork, or a contribution upstream? eight-rs needs one of them.
 
 [bitwig]: https://bitwig.com/userguide/latest/vst_plug-in_handling_and_options
 [juce]: https://forum.juce.com/t/singleton-instance-shared-between-plugin-instances/39867

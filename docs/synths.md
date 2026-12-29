@@ -1,8 +1,8 @@
-# zerosize-mod: per-synth design
+# zerosize-xmod: per-synth design
 
 How each synth implements `Modulate`. Read [design.md](design.md) first for tiers, units and timing.
 
-This comes from reading the source, not from building or running the synths. Hooks marked † were checked
+This comes from reading the source. The synths were not built or run, except for the FSVR engine in eight-rs. Hooks marked † were checked
 twice. File names and lines refer to the commits in the last section and will drift.
 
 ## Overview
@@ -10,13 +10,26 @@ twice. File names and lines refer to the commits in the last section and will dr
 | Synth | Renders on | Engine rate | Latency | Best destination today | Audio-rate work | Order |
 |---|---|---|---|---|---|---|
 | Heliosyn | Worker | 44.1 kHz | ~1600 fr | 8 per voice, audio rate | Small | Pilot |
-| K5000RS | Worker | 44.1 kHz | ≥512 fr | Pitch, cutoff, amp per voice, 1.4 kHz | Small to medium | Pilot |
+| VXT | Worker | 44.1 kHz | 1024 fr | 5 controllers, 7-bit, into 79 destinations | Audio input now; more needs mapping | Pilot |
 | Gizmo | Worker | 44.1 kHz | ≥512 fr | Chip registers per voice | Medium | 3 |
 | Bluebox | Worker | 48 kHz, analog 96–768 kHz | ~1600 fr | 8 control voltages per voice | Medium | 4 |
 | digicore | Audio thread | 121 kHz | ~32 fr | Speed, filter, volume | Medium | 5 |
-| ZS-16 | Audio thread | 44.1 kHz | 32 fr | Track parameters, 1.4 kHz | Needs C++ | 6 |
-| VXT | Worker | 44.1 kHz | 1024 fr | 5 controllers, 7-bit | Audio input only | 7 |
-| eight-rs | Audio thread | 48 kHz | Not reported | 8 controllers, 7-bit | Needs an FSVR fork | 8 |
+| eight-rs | Audio thread | 48 kHz | Not reported | 8 controllers, 7-bit | Small FSVR change, prototyped | 6 |
+| K5000RS | Worker | 44.1 kHz | ≥512 fr | Pitch, cutoff, amp per voice, 1.4 kHz | Small to medium | 7 |
+
+### Roles, for routes to ALL
+
+Which port each synth moves when one source is routed to every synth. "–" means the synth is skipped.
+
+| Synth | PITCH | CUTOFF | RESONANCE | SHAPE | LEVEL | PAN | AUDIO IN |
+|---|---|---|---|---|---|---|---|
+| Heliosyn | VCO 1 + 2 | Cutoff | Resonance | Pulse width 1 + 2 | VCA | – | Filter input |
+| VXT (if mapped) | OSC 1 + 2 pitch | COSM 1 + 2, if they hold a filter | – | OSC time / PW | TVA level | TVA pan | Ext In |
+| Gizmo | Step | K1 + K2 | Resonant modes only | – | LVOL + RVOL | LVOL, RVOL | ESP input |
+| Bluebox | Needs work | Channel 4 | Channel 6 | Channel 0 | Channel 7 | `drain_mixed` | Filter input |
+| digicore | Speed | Firmware filter | – | Fold | Output gain | – | – |
+| eight-rs (after FSVR) | Channel pitch | Filter cutoff | Filter resonance | Formant frequency | Part level | Channel pan | – |
+| K5000RS | `lfo_pitch_mul` | `lfo_cut_steps` | – | Formant bias | `lfo_dca_mul` | Pan | – |
 
 Main output and MIDI gate, key and velocity can be published by every synth, so they are not repeated below.
 
@@ -51,30 +64,41 @@ Feeding it from a route gives the original panel a real external modulator, as o
 - Pitch FM is exponential. Thru-zero FM would need a new input at `SpmpVco::step_host`.
 - The wavetable oscillators' pitch and position belong to the TMS320C25 firmware. No hook found.
 
-## K5000RS (pilot)
+## VXT (pilot)
 
-**Hook.** `K5000Synth::render_block` † (`src/synth.rs`). Each `AdditiveVoice` has LFO results that are applied beside
-the firmware's registers, which is exactly where offsets belong. Blocks are 32 frames.
+VXT runs Roland's own OS on an emulated SH-4. Oscillators, COSM filters, envelopes and LFOs are that OS's code, so there
+is no Rust function to add an offset to. There are three ways in, in the order to build them.
 
-| Destination | Point | Unit | Rate |
-|---|---|---|---|
-| Pitch | `lfo_pitch_mul` † | Semitones | 1378 Hz |
-| Cutoff | `lfo_cut_steps` † (32 per octave) | Octaves | 1378 Hz |
-| Amp | `lfo_dca_mul` † | Gain | 1378 Hz |
-| FM | `phase += phase_inc` † and the PCM `pos` step | LinearFm | Audio |
-| AM | `raw_sample *= 1.0 + am_mod_buf[i]` † | Gain | Audio |
-| Pan | `pan_l`, `pan_r` | Normalized | Audio |
-| Formant bias, harmonic levels | `ff_bias_base`, harmonic levels | Normalized | ~86 Hz |
+**1. The synth's own matrix. Works with today's code.** C1, C2, Pad X, Pad Y and Beam reach the OS as CC 20–24 †, and a
+patch's eight matrix slots send each to any of 79 destinations. The engine already delivers MIDI at an exact cycle; only
+the plugin sends these at the start of the block. Limits: 7 bits, and only what the current patch routes. XMOD shows where
+each controller goes in this patch.
 
-**Sources.** Three LFO outputs, amp level, cutoff and formant envelope per voice (1378 Hz or slower); each voice before
-and after its amplifier (44.1 kHz).
+**2. External audio. Works with today's code.** `push_ext_audio` † takes 44.1 kHz audio, and an oscillator set to **Ext In**
+runs it through COSM. This is the audio-rate route. The input drops old frames when it runs behind, so it needs
+song-position reads first.
+
+**3. The matrix result inside the OS. The real goal.** The OS must work out each destination's modulation somewhere before it
+sets up a voice. If the emulator stops there and adds the SDK's offset to the result, all 79 destinations open up at full
+resolution, without using a matrix slot or changing the patch.
+
+- **The mechanism exists.** The HD editor stops the CPU at 11 addresses in OS 2.02 (`Jit::set_extra_stops` †) and compiled
+  code runs at full speed everywhere else. It only reads today; writing at a stop has not been tried.
+- **The address is not known.** To find it: load one snapshot twice, send a different controller value to each copy, run a
+  few milliseconds and compare memory. Repeat per destination. The tools are in the repo (`poc --watch`, `--dump-bin`,
+  `--trace-pc`, `Machine::fork`).
+- **The rate is the OS's own control rate**, which this will also measure. Audio-rate cutoff stays out of reach.
+- It depends on OS 2.02, as the HD editor already does. If the code at the address does not match, fall back to way 1.
+
+**This search is VXT's first task**, because it decides how far VXT can follow a route to ALL. Until it succeeds, VXT only
+follows where its patch already uses one of the five controllers.
+
+**Sources.** Output and the eight pre-effect channels at 44.1 kHz. LFOs and envelopes should turn up in the same search.
 
 **Watch for**
-- Audio-rate cutoff costs a `tan` per sample per voice. Leave it at 1378 Hz first, then interpolate coefficients.
-- Formant modulation must defeat the `env_settled` shortcut.
-- Envelopes run in the FR30 firmware; only their effect on registers can be published.
-- Notes are quantised to 32 frames, so routes cannot be tighter than that against note starts.
-- The additive waveform comes from a 256-point table, so deep FM will alias.
+- Snapshots and saved projects must not contain an offset. Add it to a copy the OS recomputes, never to the patch.
+- The matrix has only eight slots and patches use them. Do not borrow one: that edits the patch.
+- Background compilation makes output differ between runs, so "bit-identical" must be tested with exact timing.
 
 ## Gizmo
 
@@ -96,7 +120,7 @@ envelopes live in firmware memory at addresses nobody has mapped.
 - `quiet_periods()` † predicts when voices loop so that the CPU can be batched. It assumes a constant step; pitch
   modulation must shorten that prediction or interrupts arrive late.
 - Transwave position is moved by firmware. Tier 0 only.
-- The project's "Iron Rule" needs an approved exception (design.md, section 11).
+- The project's "Iron Rule" needs an approved exception (design.md, section 12).
 - Headroom is a median 12.4× real time in its docs. The SIMD path must keep an unrouted version.
 
 ## Bluebox
@@ -151,62 +175,73 @@ voice. Separate LFO and envelope values have no known address in the DSP.
 - Scratch offsets are re-anchored on each beat, which keeps them bounded.
 - The same bar always renders identically. An external source breaks that unless it repeats too.
 
-## ZS-16
-
-**Hook, control rate.** `queue_cc14` † (`tbd16-dsp/src/lib.rs:984`) sends 14-bit values to a track's machine without
-changing the pattern, before each 32-frame block (1378 Hz): pitch, cutoff, resonance, FM and more, per track.
-
-**Hook, CV.** The engine's C interface accepts four CVs and two triggers per block, but the plugin passes zeros †. Passing
-routes there is a one-line change for modules that read CV. Whether the main groovebox does is unknown.
-
-**Audio rate.** Only output gain and pan, and the existing audio input. Per-sample parameters need C++ changes in CTAG TBD.
-
-**Sources.** Stereo output, step gates and notes with sample offsets, and the per-step LFO values. The sequencer makes it a
-useful **trigger source**. There are no separate track outputs.
-
-**Watch for**
-- Do not go through `apply_midi_target` (it edits the pattern) or `set_param` (it locks and allocates).
-- Resampling is linear, so audio-rate use will be dull at the top.
-- It does not use `zerosize-ui`, so the routing panel has to be drawn separately.
-- It has no `rust-version` and is on edition 2021. The SDK needs Rust 1.88.
-
-## VXT
-
-**No per-voice hook.** Oscillators, filters, envelopes and LFOs appear to be SH-4 software, with nothing to hook between
-firmware and sound.
-
-| Destination | Point | Rate |
-|---|---|---|
-| C1, C2, Pad X, Pad Y, Beam | Stamped CC 20–24 † into the V-Synth's own matrix (79 destinations) | 7-bit, tens of Hz to be measured |
-| External audio | `push_ext_audio` † | 44.1 kHz |
-| Effects input, output level | 8 pre-effect words, output | 44.1 kHz |
-
-The five controllers are better than they look: the V-Synth's matrix fans each one out to any of its destinations. For
-audio rate, a route into **Ext In** lets the synth's own oscillators and COSM process another plugin's signal.
-
-**Sources.** Output and the eight pre-effect channels. No LFOs or envelopes found.
-
-**Watch for**
-- Today controllers are sent once per host block at offset 0. They must be stamped within the block.
-- The external input drops old frames when it runs behind, so it needs song-position reads first.
-- Background compilation makes output differ between runs.
-
 ## eight-rs
 
-**Hook.** FSVR's C interface accepts only MIDI and returns stereo †. Today that leaves tier 0: cutoff, resonance, formant,
-FM depth and four knobs as 7-bit CC, plus 14-bit pitch bend. Cutoff also glides over 10 ms.
+FSVR, the C++ engine inside, accepts only MIDI and returns stereo †. Today that leaves cutoff, resonance, formant, FM depth
+and four knobs as 7-bit CC, plus 14-bit pitch bend. **Real support needs a change to FSVR, and I prototyped the hardest
+part of it** in a scratch copy: audio-rate phase modulation of every operator, and audio-rate filter cutoff, per part.
 
-**Real support needs an FSVR change:** a call beside `fsvr_process` taking per-block offsets for pitch, cutoff, formant and
-operator level, applied at the voice and not in the patch. That is also the only way to audio rate. The FSVR source was not
-available for this study, so its size is unknown. The FS1R's formant frequencies would be a remarkable destination, so it is
-worth scoping after the pilots.
+| Check on the prototype (x86-64, AVX2) | Result |
+|---|---|
+| No routes, against the original engine | Bit-identical (8 renders, with and without the filter) |
+| Routed at zero depth | Bit-identical |
+| FSVR's own self-test | Passes |
+| Block of 64 against 480 frames, modulated | Bit-identical |
+| 100 Hz phase modulation of a 220 Hz note, depth 0.2 turn | Sideband at 320 Hz rises from −124 to −27 dB |
+| 100 Hz cutoff modulation of the same note, deep | Sideband at 320 Hz rises from −124 to −34 dB |
+| Cost, 8 notes with the filter on | 7.0 % of a core to 7.8 % with both |
 
-**Sources.** Output, operator levels (every 1024 samples or slower), Fseq position.
+The change is about 30 lines in 10 files. Modulated output was not compared between instruction sets, and ARM was not tried.
+
+| Destination | Point in FSVR | Unit | Rate | State |
+|---|---|---|---|---|
+| Phase modulation, all operators | `render_chan`, `render_group` | Cycles | Audio | Prototyped |
+| Filter cutoff | `filter_bank`, beside its EG and LFO | Octaves, scale to be measured | Audio | Prototyped |
+| Pitch, formant frequency, operator level | `refresh_op` | Semitones, Gain | 3 kHz | To write |
+| Resonance | `reso_a`, `reso_b` | Normalized | Control | To write |
+| Pan, part level | `mix_sample` | Gain | Audio | To write |
+
+The FS1R's **formant frequencies** are the prize: no other synth here can let another one move a vowel.
+
+**Sources to add.** LFO 1 per channel, LFO 2 and filter envelope per sample, operator envelopes and outputs, Fseq position. The
+engine already computes all of them.
+
+**Work list**
+1. Fork FSVR, or contribute the change upstream. The submodule points to `musicastudio/FSVR`.
+2. A new `Device` call and C function that take the offset buffers and return taps. FSVR keeps its internals private.
+3. Report the resampler's delay to the host. It is missing today, and alignment would be off without it.
 
 **Watch for**
-- Controllers also write into part data, so tier 0 modulation can leak into the saved patch.
-- Loading a patch resets the knob offsets; the SDK must send them again.
-- The resampler's delay is not reported to the host. Fix that first, or alignment is off.
+- `refresh_op` is skipped while nothing changes. Offsets must defeat that, which costs CPU while routed.
+- A lane that goes silent is rendered again by the scalar loop, so offsets must be read by frame number, never consumed.
+- Sleeping engines and silent channels compute nothing, so their sources stop.
+- The host's block is resampled to 48 kHz in chunks of 256 frames. Offsets must follow the same chunks.
+- CC-based modulation writes into the part's data and can leak into a saved patch. Do not use it once the FSVR call exists.
+
+## K5000RS
+
+**Hook.** `K5000Synth::render_block` † (`src/synth.rs`). Each `AdditiveVoice` has LFO results that are applied beside
+the firmware's registers, which is exactly where offsets belong. Blocks are 32 frames.
+
+| Destination | Point | Unit | Rate |
+|---|---|---|---|
+| Pitch | `lfo_pitch_mul` † | Semitones | 1378 Hz |
+| Cutoff | `lfo_cut_steps` † (32 per octave) | Octaves | 1378 Hz |
+| Amp | `lfo_dca_mul` † | Gain | 1378 Hz |
+| FM | `phase += phase_inc` † and the PCM `pos` step | LinearFm | Audio |
+| AM | `raw_sample *= 1.0 + am_mod_buf[i]` † | Gain | Audio |
+| Pan | `pan_l`, `pan_r` | Normalized | Audio |
+| Formant bias, harmonic levels | `ff_bias_base`, harmonic levels | Normalized | ~86 Hz |
+
+**Sources.** Three LFO outputs, amp level, cutoff and formant envelope per voice (1378 Hz or slower); each voice before
+and after its amplifier (44.1 kHz).
+
+**Watch for**
+- Audio-rate cutoff costs a `tan` per sample per voice. Leave it at 1378 Hz first, then interpolate coefficients.
+- Formant modulation must defeat the `env_settled` shortcut.
+- Envelopes run in the FR30 firmware; only their effect on registers can be published.
+- Notes are quantised to 32 frames, so routes cannot be tighter than that against note starts.
+- The additive waveform comes from a 256-point table, so deep FM will alias.
 
 ## The DSP libraries
 
@@ -218,11 +253,12 @@ They need no SDK support. They set what audio-rate modulation can do inside a sy
 
 ## Work outside the synths
 
-- **zerosize-ui:** a modulation ring on `Knob`, and a source-and-depth popover built from the existing parts.
+- **zerosize-ui:** a modulation ring on `Knob`, and the route grid for the XMOD page.
+- **Every synth:** an XMOD tab, and four macro parameters added at the end of its list.
 - **manager:** probably nothing. This repo ships no plugin, though adding `mod` to the catalog's `exclude` list is safer.
 
 ## Revisions studied
 
 bluebox `9c0d600`, digicore `604e538`, eight-rs `c24cfff`, gizmo `80c2bea`, heliosyn `e2f643a`, k5000rs `744d1a0`,
-vxt `07bff4d`, zs-16 `92e93ea`, exco `866b1b9`, cb-spmp `68793f2`, polysat `c558aa4`, ui `280d948`, manager `036b8bc`.
-The FSVR and CTAG TBD submodules were not checked out.
+vxt `07bff4d`, exco `866b1b9`, cb-spmp `68793f2`, polysat `c558aa4`, ui `280d948`, manager `036b8bc`.
+FSVR `e5bbfe8`, the commit eight-rs pins.
