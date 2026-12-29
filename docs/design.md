@@ -15,7 +15,7 @@ or on **all of them at once**, and the synths can influence each other in loops.
   knows nothing about other plugins.
 - **Every synth shares everything,** from oscillators to envelopes, and every parameter can be a destination. The trait
   requires each one to be declared, so a new one cannot be forgotten (section 5).
-- **Shared memory carries the signals**, in one versioned layout. Statics cannot do it: each synth is its own
+- **Shared memory carries the signals**, through the iceoryx2 crate, in one versioned layout. Statics cannot do it: each synth is its own
   library with its own copy of every static, and some hosts isolate plugins in processes.
 - **Every sample is stamped with its song position**, and receivers read at a fixed delay. That makes the result
   independent of the order in which the host runs the plugins.
@@ -122,13 +122,13 @@ collect state from every plugin on save, but one might not offer to save on clos
 |---|---|
 | Bitwig can host plugins in one process, by manufacturer, by plugin, or each on its own ([manual][bitwig]) | Must work across processes |
 | Different plugin binaries do not share statics even in one process ([JUCE forum][juce]) | One mechanism, shared memory, for both cases |
-| Apple: sandboxed processes can share `shm_open` memory through an App Group ([DTS][apple]). A plugin cannot add an entitlement to its host | Sandboxed macOS hosts need a fallback; must be tested |
-| One developer observed Logic and GarageBand running all AUs of a project in one process ([issue][logic]). Not confirmed by Apple | A file in that process's own temp directory would then be enough |
+| Apple: sandboxed processes can share `shm_open` memory through an App Group ([DTS][apple]). A plugin cannot add an entitlement to its host | Use mapped files in the host's own folder instead: section 7 |
+| One developer observed Logic and GarageBand running all AUs of a project in one process ([issue][logic]). Not confirmed by Apple | A file in that process's own folder is then enough |
 | REAPER's anticipative FX renders some tracks ahead of others ([vendor note][reaper]) | "Latest value" is wrong; signals need song positions |
 | CLAP `steady_time` "may be specific to this plugin instance" ([process.h][clap-process]) | It cannot be the shared clock |
 | CLAP has non-destructive modulation: heard value is `param_value + param_mod` ([events.h][clap-events]) | Same semantics here, so host and SDK modulation add up |
 | Max for Live does not support `send~`/`receive~` between devices ([docs][m4l]) | Nobody offers this reliably for free; the delay has to be explicit |
-| iceoryx2 is a mature Rust shared-memory pub/sub ([repo][iox]) | Considered, not chosen: section 7 |
+| iceoryx2 is a maintained Rust shared-memory library ([repo][iox]) | Chosen as the link: section 7 |
 
 I found no VST3 equivalent of CLAP modulation in the titles of the VST3 change history; the individual
 pages were not read. The synths all ship as VST3, so host modulation is not a base to build on.
@@ -286,7 +286,9 @@ I simulated 20,000 cycles with random order, buffer sizes up to 512 and uneven s
 | 512 | 100 | 10,806 |
 | **612** | 100 | **0** |
 
-This assumes both plugins run in the same host cycle. REAPER's anticipative FX breaks that assumption.
+This assumes both plugins run in the same host cycle. REAPER's anticipative FX breaks that assumption, and other hosts may
+too. **So the delay is measured, not assumed:** a route starts at this D. If its data arrives late, it raises D once to cover
+what it saw, and the page shows the new delay. It never changes D back while playing.
 
 **What it means musically.** At 48 kHz, 512 frames is 10.7 ms and 128 is 2.7 ms. A steady FM modulator
 is only phase-shifted. Attacks and one-shot envelopes are audibly late, so there are two modes:
@@ -312,53 +314,96 @@ repeatable, neither is the result (VXT documents that its output varies from run
 
 ## 7. Shared memory
 
-```
-registry (one per user)              instance segment (one per plugin instance)
-  magic, layout version                magic, layout version, instance id
-  128 slots: id, studio, name,         port table (names, units, rates, roles)
-    process, heartbeat, wanted         route table, with a revision number
-                                       outbox: edit requests to other instances
-                                       clock: song position, rate, playing
-                                       lane pool: ring buffers of f32
-```
+**The link is [iceoryx2](https://crates.io/crates/iceoryx2), a maintained Rust shared-memory library.** We write no
+shared-memory code of our own. It supplies the mapping, discovery, exclusive ownership, crash detection and cleanup.
 
-- **One writer per segment.** Only the owner writes its lanes. The exceptions are in the registry: claiming
-  a slot and `wanted` flags, all single atomics.
+### Why this crate
+
+I searched crates.io with 13 queries (170 related crates) and looked closer at the ones that could fit:
+
+| Crate | Version | Verdict |
+|---|---|---|
+| **iceoryx2** | 0.11.0, Dec 2026 | **Chosen.** macOS, Windows, Linux; one writer with many readers; cleans up after crashes; its back ends can be swapped |
+| `shared_memory`, `raw_sync` | 2022, 2020 | Unmaintained; mapping and locks only, so we would still write everything else |
+| `memmap2` | Oct 2026 | Healthy, but only maps files. Ring, discovery and crash handling would be ours |
+| `shmem-ipc` | 2022 | Linux only |
+| `ipc-channel`, `interprocess` | Current | Message channels: no access to history by song position |
+
+### How it is used
+
+- **A lane is an iceoryx2 "blackboard":** one writer, many readers, and slots that can be read in any order. 256 slots of
+  128 frames make a ring of 32,768 frames (0.68 s at 48 kHz). Slot number = position / 128 mod 256, and each slot states its
+  position, so a reader knows whether it has the right one. A listener that joins late gets the whole history at once.
+- **Control lanes** store one value per 32 frames, so theirs reach back 21 s, which is what SPREAD uses.
+- **Ports, routes, clock, name and edit requests** are further entries on a blackboard per instance.
 - **One to all costs the source nothing extra.** It writes one lane; every receiver reads the same one.
-- **Fixed limits per instance:** 64 lanes and 256 routes. Lanes are handed out when somebody listens, so an unused synth uses
-  none; at 64 the page shows NO LANE on the new route. All lanes in use take 8 MiB.
-- **Rings hold history**, 32,768 frames per lane (0.68 s at 48 kHz, 128 KiB), read by absolute position.
-  The reader checks after copying that the writer did not lap it.
-- **Lanes run at the host's sample rate.** Control lanes store one value per 32 frames, so theirs
-  reach back 21 s, which is what SPREAD uses. The publisher
-  band-limits; the receiver converts to its engine's rate. If two rates differ (two DAWs), audio routes
-  are refused and control routes still work.
-- **A background thread per instance** maps memory, sends the heartbeat and finds sources. The audio and
-  worker threads only touch memory that is already mapped and faulted in.
-- **Crashes:** a slot whose heartbeat stops for 5 s is free. Its routes go to "source missing" and come
-  back when the source does.
-- **Data from other processes is untrusted:** indices are masked, lengths are checked, access is limited to
-  the same user.
+- **Lanes run at the host's sample rate.** The publisher band-limits; the receiver converts to its engine's rate. If two
+  rates differ (two DAWs), audio routes are refused and control routes still work.
+- **Fixed limits per instance:** 64 lanes and 256 routes. Lanes are created when somebody listens, so an unused synth uses
+  none; at 64 the page shows NO LANE on the new route. A lane takes about 0.4 MB.
+- **A background thread per instance** creates, finds and opens lanes. The audio and worker threads only read and write
+  slots of lanes that are already open.
+- **Data from other processes is untrusted:** indices are masked, lengths checked, non-finite samples become 0.
+
+### No dependence on the host
+
+iceoryx2's standard setup needs `/tmp`, which a macOS sandbox denies. Its parts can be exchanged, so XMOD
+uses its **file-backed** ones: every lane is an ordinary memory-mapped file in one folder that we choose. A plugin that
+cannot write files there could not save presets either.
+
+**The folder** is the per-user data folder, as the process sees it. macOS gives a sandboxed host its own copy of that
+folder without the plugin doing anything. So there are no cases to tell apart and no host list to maintain:
+
+| Situation | Result |
+|---|---|
+| All synths in one host, in one process or in several that share the host's sandbox | Connected |
+| Two hosts, neither sandboxed | Connected |
+| A sandboxed host and any other host | Separate studios; macOS does not let them share |
+
+If the folder cannot be used at all, XMOD turns itself off and the page says why. The synth plays as before.
+
+### Tested
+
+A spike ([spikes/link](../spikes/link)) runs writer and readers as separate processes in CI. Every sample carries its own
+position, so a lost, late or torn read is detected.
+
+| System | Racing reads, torn | Paced blocks lost or wrong | Read 512 frames, median / 99.9 % | Write, median / 99.9 % |
+|---|---|---|---|---|
+| macOS, Apple silicon | 45 million, 0 | 0 | 0.7 / 34–182 µs | 2.2 / 50 µs |
+| **macOS, inside an App Sandbox** | 14.5 million, 0 | 0 | 0.8 / 43 µs | 1.8 / 30 µs |
+| Windows, x86-64 | 73 million, 0 | 0 | 0.4 / 3–12 µs | 1.0 / 26 µs |
+| Linux, ARM | 40 million, 0 | 0 | 0.6 / 1–8 µs | 1.3 / 9 µs |
+| Linux, x86-64 | 106 million, 0 | 0 | 0.1 / 0.9 µs | 0.4 / 1.6 µs |
+
+- **No memory was allocated** while reading or writing on any system.
+- A writer killed in mid-write was replaced by a new one with the same name, everywhere. A second writer with a name in use
+  is refused, which is how duplicate ids are caught (tried on Linux).
+- Inside the sandbox, `/tmp` and `/Users/Shared` were refused and the per-user folder worked. Two different sandboxed apps
+  could not see each other, as expected.
+- Stock iceoryx2 ran everywhere except in the sandbox, where it hung until CI stopped it.
+- These are shared CI machines, so the slowest times say little about a real computer. 182 µs is 7 % of a 128-frame block.
+
+**Not tested:** any real host. The sandbox test used our own small apps. One case could still differ: a host that puts
+plugins into helper processes with a separate sandbox each. Those synths would not see each other.
+
+### What it costs us
+
+- **iceoryx2 only talks to its own exact version,** down to the patch number. The SDK pins it, and changing it counts as a
+  new layout version (below).
+- **The file-backed service uses a part of its interface that is hidden from the documentation.** It changed between 0.10 and
+  0.11. With the version pinned this matters only when we upgrade.
+- Rust 1.89 or later, and about 50 crates in the build.
+- Its publish/subscribe mode allocates memory in the writer whenever a reader connects, so it must not run on an audio
+  thread. The blackboard does not.
+- Its signal handling is switched off, and it is never given the global configuration: a plugin must not change its host.
 
 **Different versions together.** Synths are released separately, so two of them will often carry different SDK versions:
 
-- The registry's header (id, name, layout version) never changes. A synth can always see that another one is there.
-- Additions keep the layout version. Readers skip port roles, units and fields they do not know.
-- A breaking change raises it. The page then lists that synth as **NEEDS UPDATE** instead of hiding it. Breaking changes wait
-  for a major release, and all seven synths are rebuilt for it.
-
-**Where the memory lives**, first that works: `shm_open` or a named Windows mapping; then a mapped file in
-the process's temp directory. The second reaches only plugins in the same sandbox. The UI says which one is
-active.
-
-**Measured** (x86-64 Linux cloud VM, 4 cores, scratch prototype): writing or reading a block takes 36 ns
-for 64 frames and about 140 ns for 512 (median). Two processes racing at full speed gave 29 million good
-reads, 12 million correctly detected laps and **no torn blocks**. ARM has weaker memory ordering and has
-not been tested.
-
-**Why not iceoryx2:** it delivers messages, and we need random access to history by song position. We would
-still write the ring, clock and discovery, and take on a larger dependency in every plugin. Its README also
-lists macOS and Windows as tier 2.
+- The folder name contains the layout version, so synths that cannot understand each other never open each other's lanes.
+- Each instance also leaves a small file whose format never changes: id, name, layout version. With it, the page lists such a
+  synth as **NEEDS UPDATE** instead of hiding it.
+- Additions keep the layout version. Readers skip port roles, units and fields they do not know. Breaking changes wait for a
+  major release, and all seven synths are rebuilt for it.
 
 ## 8. Global parameters
 
@@ -380,8 +425,8 @@ it would not work with the target's window closed.
 - **Every instance must have its own unique id, and it takes no part in XMOD without one.** The id is 128 random bits,
   made when the plugin is first added and saved in its state. Routes refer to `(instance id, port id)`.
 - Names, track positions and process ids are never used as identity: they repeat or change.
-- **Duplicated tracks** produce two instances with one id. An id can be claimed only once in
-  the registry, so the second takes a new id, saves it and remembers its origin. Routes to the old id keep
+- **Duplicated tracks** produce two instances with one id. Only one process can create the blackboard named after an id, so
+  the second takes a new id, saves it and remembers its origin. Routes to the old id keep
   pointing at the first.
 - What an instance stores (section 3) is one versioned JSON string in one persisted field. Older plugin versions
   ignore it.
@@ -400,12 +445,12 @@ receiver; if there is none, it uses the source's newest voice. Up to 8 voice lan
 | Crate | Contents | Depends on |
 |---|---|---|
 | `zerosize-xmod` | Trait, ports, units, route maths, resampling, test loopback, conformance tests | std |
-| `zerosize-xmod-link` | Shared memory, registry, clock, edit requests | `libc`, `windows-sys` |
+| `zerosize-xmod-link` | Lanes, discovery, clock, edit requests | `iceoryx2`, exact version |
 | `zerosize-xmod-ui` | The XMOD page, drawn in the host synth's skin | `zerosize-ui` |
 
 The fourth deliverable is the integration skill (section 13).
 
-- Minimum Rust 1.88, the lowest of the synths that state one.
+- Minimum Rust 1.89, set by iceoryx2. eight-rs, K5000RS and `zerosize-ui` state 1.88 and must raise it.
 - MIT OR Apache-2.0, so it can go into the GPL synths (VXT, eight-rs, digicore) and the permissive ones.
 - Each plugin passes in plain numbers (position, playing, rate, maximum buffer) instead of nih-plug types.
 - A C interface to the same layout can come later for other languages. The layout is versioned from day one.
@@ -484,13 +529,14 @@ A trial package with this layout passes `claude plugin validate`. The skill itse
 
 | Risk | Plan |
 |---|---|
-| Sandboxed macOS hosts block shared memory | Step 0; temp-file fallback; host bus as a last resort |
-| Hosts that render tracks ahead (REAPER, possibly others) | Show LATE; document the setting; host-bus link |
+| Sandboxed macOS hosts block shared memory | File-backed iceoryx2 in the host's own folder; tested in a real sandbox in CI |
+| iceoryx2 is still 0.x and changes between releases | Exact version pinned; everything behind `Link`, so it can be replaced |
+| Hosts that render tracks ahead (REAPER, possibly others) | The route measures how late its data is and raises its own delay; the page shows it (section 6) |
 | VXT's hooks are addresses in Roland's OS 2.02 | Check the code there at start-up; if it differs, fall back to the five controllers ([synths.md](synths.md#vxt-pilot)) |
 | Envelopes and LFOs inside other original firmware are not located yet | Search for them as was done for VXT ([synths.md](synths.md#sources-still-to-find)) |
 | One-to-all makes feedback easy to create | Clamps, limiter, MUTE ALL ROUTES; LEVEL to ALL starts at a low depth |
 | CPU: Bluebox runs at only about 1.7× real time, per its README | Offsets only where routed; no extra oversampling |
-| Mapped files on macOS may stall on disk writes | Measure in step 0; prefer `shm_open` |
+| Mapped files on macOS may stall on disk writes | Watched in CI (section 7); the audio thread never waits for another process |
 | Upstream nih-plug is unmaintained | No dependency on it |
 
 ## 15. Decisions
@@ -503,14 +549,15 @@ Settled here so that work can start. Say so if you want any of them otherwise.
 | FSVR fork or upstream? | A zerosize-audio fork, with the change offered upstream | eight-rs does not have to wait for someone else |
 | How do voices become one signal? | Newest or Sum, chosen per source | Firmware voice numbers mean nothing to other synths |
 | Which synths go first? | Heliosyn proves the SDK; VXT is the first release | Heliosyn needs the least work, VXT has the most users |
+| Own shared-memory code or a crate? | iceoryx2, with file-backed parts | Maintained, tested, and works inside a sandbox |
 | Is third-party use in scope? | The trait, link and skill allow it; support starts after the seven synths | The layout must be stable first |
 
 **Still yours to decide: Gizmo's Iron Rule.** Its AGENTS.md forbids bypassing the firmware. The proposal is one exception:
 modulation may be added as an extra input to the emulated chip, while firmware and registers stay untouched. Until you approve
 it, Gizmo publishes sources and accepts modulation only through its existing audio input.
 
-**Not known until step 0 of the plan:** whether shared memory works inside sandboxed macOS hosts. The design has a fallback
-for that (section 7), so it changes what is supported, not the API.
+**No host matrix.** We cannot test every host, so nothing may depend on knowing one. The link is tested per operating system
+in CI, and each instance checks at run time what it can do and shows it on the page.
 
 [bitwig]: https://bitwig.com/userguide/latest/vst_plug-in_handling_and_options
 [juce]: https://forum.juce.com/t/singleton-instance-shared-between-plugin-instances/39867

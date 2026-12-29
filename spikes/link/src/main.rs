@@ -1,3 +1,5 @@
+//! Tests iceoryx2 as the link between synths. Results are in docs/design.md, section 7.
+//!
 //! `link-spike probe`                    which folders can this process share through?
 //! `link-spike run <root> [seconds]`     writer and readers as separate processes, then a crash
 //! `link-spike write|read <root> <seconds> [race]`
@@ -356,7 +358,6 @@ fn probe() -> Result<()> {
         "/tmp",
         "/private/tmp/xmod-probe",
         "/Users/Shared/xmod-probe",
-        "C:\\ProgramData\\xmod-probe",
     ] {
         roots.push(("shared", PathBuf::from(shared)));
     }

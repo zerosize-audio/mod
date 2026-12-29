@@ -8,31 +8,22 @@ Neither is finished until the skill, used alone, has put the SDK into a synth it
 ## Order
 
 ```
-0 Host tests ───────────────────────────────────────┐
-1 Core ─► 2 Link + page ─► 3 Heliosyn + skill draft ─► 4 VXT ─► 5 First release ─► 6 Roll-out by skill ─► 7 Depth
+0 Link test (done) ─► 1 Core ─► 2 Link + page ─► 3 Heliosyn + skill draft ─► 4 VXT ─► 5 First release ─► 6 Roll-out by skill ─► 7 Depth
 ```
 
-Step 0 needs a Mac and the hosts. Everything up to step 3 can start without it.
+**There is no host test matrix.** Operating systems are tested in CI. In a host, each synth checks at run time what works and
+shows it, so an untested host degrades visibly instead of failing silently.
 
-## Step 0. Host tests
+## Step 0. Link test: done
 
-A small test plugin that opens shared memory, writes a ring and logs song positions. No SDK code needed.
-
-| # | Task | Done when |
-|---|---|---|
-| 0.1 | Shared memory between two instances in Logic, Live, Bitwig (each hosting mode) and REAPER, macOS and Windows | Table: host × `shm_open` / temp file / nothing |
-| 0.2 | The ring under load on Apple silicon | No torn reads in 10 minutes at full speed |
-| 0.3 | Song position under latency compensation, in each host | Offset between two tracks is known and constant, or the host is listed as LATE |
-| 0.4 | Does a host save a plugin whose routes were edited from another plugin? | Table per host |
-
-**If shared memory fails in a host,** it uses the temp-file link. If that fails too, the host is listed as unsupported.
-The API does not change either way.
+iceoryx2 with file-backed lanes was tested between separate processes on macOS, Windows and Linux, and inside a macOS App
+Sandbox ([design.md, section 7](design.md#7-shared-memory)). The spike stays in CI until step 2 replaces it.
 
 ## Step 1. Core: `zerosize-xmod`
 
 | # | Task | Done when |
 |---|---|---|
-| 1.1 | Workspace, CI on macOS, Windows and Linux, Rust 1.88 | CI is green |
+| 1.1 | Workspace, CI on macOS, Windows and Linux, Rust 1.89 | CI is green |
 | 1.2 | `ports!`, `Modulate`, `Share`, infos, roles, units | Forgetting a port or a voice field fails to compile (compile-fail tests) |
 | 1.3 | Route maths: depth, curves, amounts, clamp, glides, soft limiter, MUTE ALL | Unit tests, including non-finite input |
 | 1.4 | `Engine`: folding, `glide_ms`, resampling to the engine's rate, sources made from output and MIDI | No allocation or lock while rendering, checked by a test allocator |
@@ -44,12 +35,13 @@ The API does not change either way.
 
 | # | Task | Done when |
 |---|---|---|
-| 2.1 | Registry, unique ids, duplicate detection, heartbeat, crash recovery | Killing a process frees its slot in 5 s; a duplicated instance gets a new id |
-| 2.2 | Lanes, `wanted`, the 64-lane limit | Three processes: one source moves two receivers |
-| 2.3 | Routes, amounts, edit requests, UNDO | The third process edits a route between the other two |
-| 2.4 | Versions side by side | Builds with an older and a newer layout run together; the page says NEEDS UPDATE |
-| 2.5 | Fuzz the segment reader | An hour of random memory: no crash, no out-of-range read |
-| 2.6 | The page: grid, route list, ALL, SPREAD, meters, only colours from the active skin | Snapshot in every skin; usable at 1280 × 960 with one to ten synths |
+| 2.1 | Instances on iceoryx2: unique ids, duplicate detection, crash recovery | Killing a process frees its id; a duplicated instance gets a new one |
+| 2.2 | Lanes on demand, the 64-lane limit | Three processes: one source moves two receivers |
+| 2.3 | Run-time self-check: folder usable, data in time, delay raised when late | Each failure forced in a test; the synth still plays and the page says why |
+| 2.4 | Routes, amounts, edit requests, UNDO | The third process edits a route between the other two |
+| 2.5 | Versions side by side | Builds with an older and a newer layout run together; the page says NEEDS UPDATE |
+| 2.6 | Fuzz what is read from other instances | An hour of random contents: no crash, no out-of-range read |
+| 2.7 | The page: grid, route list, ALL, SPREAD, meters, only colours from the active skin | Snapshot in every skin; usable at 1280 × 960 with one to ten synths |
 
 ## Step 3. Heliosyn, and the first draft of the skill
 
@@ -82,9 +74,10 @@ The hooks are found and tried in a scratch copy. This step makes them real.
 
 | # | Task | Done when |
 |---|---|---|
-| 5.1 | VXT and Heliosyn together in each host from step 0 | A Heliosyn LFO moves all; VXT modulates Heliosyn's filter at audio rate; the delay is constant |
-| 5.2 | Freeze layout version 1 | Written down, with a test that fails if it changes |
-| 5.3 | Release crates and skill as 1.0 with one version number, then the two synths | Tagged; both synths depend on the tag |
+| 5.1 | VXT and Heliosyn together, in a small test host in CI that plays a song and varies order and block size | A Heliosyn LFO moves all; VXT modulates Heliosyn's filter at audio rate; the delay is constant |
+| 5.2 | A manual check in whichever hosts you use | Connected, and saving a project keeps routes edited from another synth's page |
+| 5.3 | Freeze layout version 1 | Written down, with a test that fails if it changes |
+| 5.4 | Release crates and skill as 1.0 with one version number, then the two synths | Tagged; both synths depend on the tag |
 
 ## Step 6. Roll-out by skill
 
@@ -113,7 +106,7 @@ a plugin that does not use `zerosize-ui`.
 | Repo | What | When |
 |---|---|---|
 | `mod` | Crates, skill, examples, docs | Steps 1, 2 and 3.3 onwards |
-| `ui` | Modulation ring on `Knob`; anything the grid needs | Step 2.6 |
+| `ui` | Modulation ring on `Knob`; anything the grid needs | Step 2.7 |
 | Each synth's repo | Its `Modulate`, hooks, XMOD tab | Steps 3, 4 and 6; one branch per synth |
 | FSVR fork | Offset inputs and taps | Step 6 |
 
@@ -121,14 +114,16 @@ a plugin that does not use `zerosize-ui`.
 
 | What | For | When |
 |---|---|---|
-| A Mac, and a Windows machine, with the hosts installed | Step 0, 5.1 | As early as possible: it is the largest unknown |
+| Ten minutes in the hosts you already have | Step 5.2 | Before the first release |
 | Write access to the synth repos, one at a time | Steps 3, 4 and 6 | Step 3 |
 | Roland's OS 2.02 available to the tests, outside the repo | Step 4 | Step 4 |
 | A yes or no to Gizmo's exception | Gizmo | Before Gizmo |
 
 ## What could change the plan
 
-- **No shared memory in Logic or another big host:** the temp-file link moves into step 2, and possibly the host-bus link too.
+- **A host isolates its plugins from each other** (Bitwig can be set to). They play normally but do not connect there, and the
+  page says so. The host-bus link in step 7 is the way around it.
+- **iceoryx2 breaks something we need.** The version is pinned, and only the link crate uses it.
 - **VXT's cutoff has no fast hook:** VXT ships with cutoff at 50 to 90 updates a second, and the page shows that rate.
 - **The skill fails a test twice for the same reason:** the SDK's API is probably at fault. Change it before layout 1 is frozen
   in step 5.

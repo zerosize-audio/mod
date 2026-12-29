@@ -5,7 +5,7 @@ shows the sources and destinations of every synth running, and connects any of t
 
 ![XMOD page mockup](docs/xmod.png)
 
-**Status: design complete, nothing built.** There is no crate or skill yet. The project is `zerosize-xmod`; the repository is `mod`.
+**Status: design complete, nothing built.** There is no crate or skill yet, only a tested spike of the link (`spikes/link`). The project is `zerosize-xmod`; the repository is `mod`.
 
 It will ship as two things: the crates, and a **skill** that teaches a coding agent to add XMOD to any Rust plugin.
 

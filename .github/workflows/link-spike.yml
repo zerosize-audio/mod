@@ -11,7 +11,7 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash
@@ -25,10 +25,3 @@ jobs:
       - name: macOS App Sandbox
         if: runner.os == 'macOS' && !cancelled()
         run: ./sandbox-macos.sh target/release/link-spike
-      - name: Stock iceoryx2 for comparison
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: |
-          cargo build --release --features stock --target-dir target/stock
-          ./target/stock/release/link-spike run TEMP 3 || echo "stock failed outside a sandbox"
-          if [ "$RUNNER_OS" = macOS ]; then ./sandbox-macos.sh target/stock/release/link-spike || echo "stock failed in the sandbox"; fi
