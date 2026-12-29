@@ -1,0 +1,34 @@
+name: link spike
+on:
+  push:
+    paths: ["spikes/link/**", ".github/workflows/link-spike.yml"]
+permissions:
+  contents: read
+jobs:
+  link:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/link
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable && rustc -vV
+      - run: cargo build --release
+      - name: Outside a sandbox
+        run: ./target/release/link-spike probe && ./target/release/link-spike run TEMP 5
+      - name: macOS App Sandbox
+        if: runner.os == 'macOS' && !cancelled()
+        run: ./sandbox-macos.sh target/release/link-spike
+      - name: Stock iceoryx2 for comparison
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          cargo build --release --features stock --target-dir target/stock
+          ./target/stock/release/link-spike run TEMP 3 || echo "stock failed outside a sandbox"
+          if [ "$RUNNER_OS" = macOS ]; then ./sandbox-macos.sh target/stock/release/link-spike || echo "stock failed in the sandbox"; fi
