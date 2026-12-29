@@ -197,7 +197,7 @@ compiler can see it, and a shared test where it cannot:
 | A port, but no description of it | Compile error: `match` is not exhaustive | Yes |
 | An oscillator, envelope or LFO to the voice struct | Compile error: `render` takes the struct apart field by field, with no `..` | Yes |
 | A host parameter | Test: `inventory()` returns it and no port has its id | Yes |
-| A value inside original firmware | Test: `inventory()` includes the firmware's own table, such as VXT's 78 matrix destinations | No |
+| A value inside original firmware | Test: `inventory()` includes the firmware's own table, such as VXT's 78 matrix destinations and 20 sources per voice | No |
 | A source that is declared but never published | Test: listens to every source and expects a signal | Yes |
 | A destination that is declared but does nothing | Test: moves every destination and expects the output to change | No |
 | A renamed or deleted port id | Test: compares with a list of ids kept in the repo | No |
@@ -408,7 +408,7 @@ synths influence each other. Each synth would store its own part, as with routes
 | Sandboxed macOS hosts block shared memory | Step 0; temp-file fallback; host bus as a last resort |
 | Hosts that render tracks ahead (REAPER, possibly others) | Show LATE; document the setting; host-bus link |
 | VXT's hooks are addresses in Roland's OS 2.02 | Check the code there at start-up; if it differs, fall back to the five controllers ([synths.md](synths.md#vxt-pilot)) |
-| Envelopes and LFOs inside original firmware are not located yet | Search for them as was done for VXT's matrix ([synths.md](synths.md#sources-still-to-find)) |
+| Envelopes and LFOs inside other original firmware are not located yet | Search for them as was done for VXT ([synths.md](synths.md#sources-still-to-find)) |
 | One-to-all makes feedback easy to create | Clamps, limiter, MUTE ALL ROUTES; LEVEL to ALL starts at a low depth |
 | CPU: Bluebox runs at only about 1.7× real time, per its README | Offsets only where routed; no extra oversampling |
 | Mapped files on macOS may stall on disk writes | Measure in step 0; prefer `shm_open` |

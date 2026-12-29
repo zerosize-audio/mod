@@ -10,7 +10,7 @@ twice. File names and lines refer to the commits in the last section and will dr
 | Synth | Renders on | Engine rate | Latency | Best destination today | Audio-rate work | Order |
 |---|---|---|---|---|---|---|
 | Heliosyn | Worker | 44.1 kHz | ~1600 fr | 8 per voice, audio rate | Small | Pilot |
-| VXT | Worker | 44.1 kHz | 1024 fr | All 78 matrix destinations; pitch at 1378 Hz | Audio input now | Pilot |
+| VXT | Worker | 44.1 kHz | 1024 fr | All 78 matrix destinations; pitch at 1378 Hz | Audio input and oscillator taps | Pilot |
 | Gizmo | Worker | 44.1 kHz | ≥512 fr | Chip registers per voice | Medium | 3 |
 | Bluebox | Worker | 48 kHz, analog 96–768 kHz | ~1600 fr | 8 control voltages per voice | Medium | 4 |
 | digicore | Audio thread | 121 kHz | ~32 fr | Speed, filter, volume | Medium | 5 |
@@ -109,8 +109,39 @@ Other destinations probably have a similar point in the same loop. **Finding the
 - **External audio.** `push_ext_audio` † takes 44.1 kHz audio, and an oscillator set to **Ext In** runs it through COSM.
   This is the only true audio-rate route. The input drops old frames when it runs behind, so it needs song-position reads.
 
-**Sources.** Output and the eight pre-effect channels at 44.1 kHz. Oscillators, envelopes and LFOs are still to find: the
-OS's matrix offers only controllers, velocity and key as sources, so it does not lead to them.
+### Sources
+
+**All of them are found: 2 oscillators, 5 LFOs and 13 envelopes per voice.** Every voice is one object of `0x2264` bytes,
+the first at `89fb1500`. Voices that are sounding form a linked list: its head is at `89fa9078`, and each voice's first
+word points to the next.
+
+| Source | Where, from the start of the voice | Values | Rate |
+|---|---|---|---|
+| Key | `+0x24`, one byte | MIDI note | At note-on |
+| LFOs: OSC 1, OSC 2, COSM 1, COSM 2, TVA | `+0x1e70`, then every `0x98` | Float, −1 to 1, plus the patch's LFO offset | ~91 Hz |
+| Envelopes, in the order below | `+0x183c`, then every `0x70` | Float, 0 to 1 | ~91 Hz |
+| OSC 1 audio | Buffer `89d2c810`, object `+0x20` | 32 stereo float frames, about ±2³¹ | 44.1 kHz |
+| OSC 2 audio | Buffer `89d2c910`, object `+0x9d4` | The same | 44.1 kHz |
+
+Envelope order: pitch, time/PW, formant/fat and amp for OSC 1; the same four for OSC 2; two for COSM 1; two for COSM 2; TVA.
+
+- **LFOs and envelopes need no stop.** The host reads them from memory between blocks. They step every 11 ms, so the SDK
+  should smooth them.
+- **Oscillators need two stops,** because all voices share the two buffers. `894f2800` renders one oscillator of any type;
+  its object is in `r4` there. At `894f28b6`, its only exit, the buffer is ready, before COSM.
+
+| Check | Result |
+|---|---|
+| Five LFOs set to five rates | Five different rates, in order: 0.8, 1.5, 2.6, 3.8 and 8.1 Hz |
+| 13 envelopes set to 13 sustain levels, 3 or more voices, 2 patches | All settle at (sustain / 127)², within 0.00003, wherever the part is on |
+| OSC 2 tuned a fifth up, three keys | Analog oscillators repeat at the pitch of their own voice's key |
+| Synth output while recording both oscillators | Bit-identical, 4 patches |
+| CPU, 8 notes, one core | 6.6 % → 7.0 % and 7.3 % → 7.6 % |
+
+- **A part that is switched off keeps its last values.** Its sources must be published as zero.
+- PCM oscillators were recorded, but their pitch was not checked: it depends on the sample.
+- Output and the eight pre-effect channels at 44.1 kHz are sources too, as before.
+- Not known: the number of voice slots (nine seen), and whether an effect or the arpeggiator has more to share.
 
 **Watch for**
 - A destination routed at zero depth is not bit-identical: with 75 routed, output differed by −14 dB. The cause is
@@ -270,7 +301,6 @@ Every synth must publish its oscillators, envelopes and LFOs. These are not reac
 
 | Synth | Missing | Where they are |
 |---|---|---|
-| VXT | Oscillators, envelopes, LFOs | Roland's OS; search as for the matrix hook |
 | Gizmo | LFOs, envelopes other than the K1, K2 and volume ramps | Firmware memory |
 | Bluebox | Separate LFOs and envelopes (today only mixed into the control voltages) | DSP memory |
 | K5000RS | Envelopes themselves (today only their effect on registers) | FR30 firmware |
@@ -279,7 +309,9 @@ Every synth must publish its oscillators, envelopes and LFOs. These are not reac
 
 digicore has no envelopes or LFOs; it publishes its level, slice, trigger and beat instead.
 
-The method that worked on VXT: change one value in copies of the same snapshot, compare memory, then trace which
+**VXT was on this list and is now complete.** What worked there should work for the other firmware synths: give every LFO a
+different rate and every envelope a different sustain level, record memory while a note sounds, and look for those rates
+and levels. For destinations: change one value in copies of the same snapshot, compare memory, and trace which
 instruction wrote the difference.
 
 ## The DSP libraries
