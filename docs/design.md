@@ -12,6 +12,8 @@ or on **all of them at once**, and the synths can influence each other in loops.
 - **One source can drive everything.** A route to **ALL** reaches every synth running, and synths opened later join.
 - **A synth implements one trait, `Modulate`.** It lists its ports and renders a block with offsets supplied. It
   knows nothing about other plugins.
+- **Every synth shares everything,** from oscillators to envelopes, and every parameter can be a destination. The trait
+  requires each one to be declared, so a new one cannot be forgotten (section 5).
 - **Shared memory carries the signals**, in one versioned layout. Statics cannot do it: each synth is its own
   library with its own copy of every static, and some hosts isolate plugins in processes.
 - **Every sample is stamped with its song position**, and receivers read at a fixed delay. That makes the result
@@ -86,7 +88,11 @@ play it:
 ### Sources every synth has
 
 The SDK makes these from the output and MIDI, so no engine work is needed: **AUDIO, LEVEL** (envelope follower),
-**GATE, VELOCITY, NOTE**, and **MACRO 1–4**. Everything else, such as real LFOs and oscillators, comes from the engine.
+**GATE, VELOCITY, NOTE**, and **MACRO 1–4**.
+
+These are the minimum, not the goal. **Every oscillator, envelope and LFO of every synth must be a source too**, and
+those come from the engine. Where original firmware computes them, they have to be found in its memory first.
+[synths.md](synths.md#sources-still-to-find) lists what is missing.
 
 ### Who stores what
 
@@ -137,32 +143,41 @@ What the synths' code adds:
 
 ## 5. The trait
 
-A sketch of this compiled (edition 2024, on Rust 1.100) and ran against a toy synth. The `role` fields were added
-later and have not been compiled.
+Two sketches compiled on Rust 1.100, edition 2024: one of the whole trait, before roles were added, and one of the
+declaration rules below. The combination shown here has not been compiled as one piece.
 
 ```rust
-pub trait Modulate {
-    const SOURCES: &'static [Source];
-    const DESTS: &'static [Dest];
+pub trait Modulate: Sized {
+    type Source: Ports;                                      // an enum: every oscillator, envelope, LFO…
+    type Dest: Ports;                                        // an enum: every parameter
+
+    fn source(s: Self::Source) -> Share<SourceInfo>;         // a `match` with no `_` arm
+    fn dest(d: Self::Dest) -> Share<DestInfo>;
+    fn inventory(&self) -> Vec<String>;                      // ids of all parameters that exist at run time
 
     /// Render `block.frames()` engine frames: read offsets from `block`, write taps to it.
-    fn render(&mut self, block: &mut ModBlock<'_>, out: [&mut [f32]; 2]);
+    fn render(&mut self, block: &mut ModBlock<'_, Self>, out: [&mut [f32]; 2]);
 }
 
-pub struct Source { pub id: PortId, pub name: &'static str, pub rate: Rate, pub scope: Scope, pub bipolar: bool,
-                    pub role: Option<SourceRole> }
-pub struct Dest   { pub id: PortId, pub name: &'static str, pub rate: Rate, pub scope: Scope,
-                    pub unit: Unit, pub max_depth: f32, pub role: Option<DestRole> } // several may share a role
+/// Implemented only by the `ports!` macro, which writes the enum and `ALL` from one list.
+pub trait Ports: Copy + Eq + 'static { const ALL: &'static [Self]; }
+
+pub enum Share<T> { Shared(T), NotShared { id: PortId, why: &'static str } }
+
+pub struct SourceInfo { pub id: PortId, pub name: &'static str, pub rate: Rate, pub scope: Scope, pub bipolar: bool,
+                        pub role: Option<SourceRole> }
+pub struct DestInfo   { pub id: PortId, pub name: &'static str, pub rate: Rate, pub scope: Scope,
+                        pub unit: Unit, pub max_depth: f32, pub role: Option<DestRole> } // several may share a role
 
 pub enum Rate  { Control, Audio }
 pub enum Scope { Global, Voice }
 pub enum Unit  { Normalized, Semitones, Octaves, Cycles, LinearFm, Gain, Sample }
 
-impl ModBlock<'_> {
-    pub fn audio(&self, id: PortId) -> Option<&[f32]>;       // None: nothing routed, keep the fast path
-    pub fn control(&self, id: PortId, frame: usize) -> f32;  // for engines that poll once per tick
-    pub fn wanted(&self, id: PortId) -> bool;                // is anyone listening to this source?
-    pub fn tap(&mut self, id: PortId, offset: usize, samples: &[f32]);
+impl<M: Modulate> ModBlock<'_, M> {
+    pub fn audio(&self, d: M::Dest) -> Option<&[f32]>;       // None: nothing routed, keep the fast path
+    pub fn control(&self, d: M::Dest, frame: usize) -> f32;  // for engines that poll once per tick
+    pub fn wanted(&self, s: M::Source) -> bool;              // is anyone listening to this source?
+    pub fn tap(&mut self, s: M::Source, offset: usize, samples: &[f32]);
 }
 
 /// How samples get between instances. Synths never see this.
@@ -171,6 +186,26 @@ pub trait Link: Send {
     fn fetch(&mut self, lane: LaneKey, at: FrameTime, out: &mut [f32]) -> Fetch; // Ready | Late | Gone
 }
 ```
+
+### Nothing can be left out
+
+A synth must account for every parameter going in and every signal going out. Forgetting one fails the build where the
+compiler can see it, and a shared test where it cannot:
+
+| What someone adds | What stops them | Tried |
+|---|---|---|
+| A port, but no description of it | Compile error: `match` is not exhaustive | Yes |
+| An oscillator, envelope or LFO to the voice struct | Compile error: `render` takes the struct apart field by field, with no `..` | Yes |
+| A host parameter | Test: `inventory()` returns it and no port has its id | Yes |
+| A value inside original firmware | Test: `inventory()` includes the firmware's own table, such as VXT's 78 matrix destinations | No |
+| A source that is declared but never published | Test: listens to every source and expects a signal | Yes |
+| A destination that is declared but does nothing | Test: moves every destination and expects the output to change | No |
+| A renamed or deleted port id | Test: compares with a list of ids kept in the repo | No |
+
+- **Leaving something out is allowed, but only in writing:** `NotShared { why }`. XMOD can show the reason.
+- **The limits.** The compiler cannot stop someone writing `_ =>` or `..`. Clippy's `wildcard_enum_match_arm` denies the
+  first; the second needs review. A firmware value that nobody has found is invisible to all of this.
+- The tests ship with the SDK as one function, and every synth calls it in CI.
 
 Why this shape:
 
@@ -303,9 +338,12 @@ it would not work with the target's window closed.
 
 ## 9. Identity and saved state
 
-- Each instance has a random 128-bit id, saved in its state. Routes refer to `(instance id, port id)`.
-- **Duplicated tracks** produce two instances with one id. The second to register takes a new id and
-  remembers its origin. Routes to the old id keep pointing at the first.
+- **Every instance must have its own unique id, and it takes no part in XMOD without one.** The id is 128 random bits,
+  made when the plugin is first added and saved in its state. Routes refer to `(instance id, port id)`.
+- Names, track positions and process ids are never used as identity: they repeat or change.
+- **Duplicated tracks** produce two instances with one id. An id can be claimed only once in
+  the registry, so the second takes a new id, saves it and remembers its origin. Routes to the old id keep
+  pointing at the first.
 - What an instance stores (section 3) is one versioned JSON string in one persisted field. Older plugin versions
   ignore it.
 - Names default to `VXT 1`, `VXT 2` and can be edited on the page.
@@ -341,14 +379,16 @@ ring yet, though the public `paint_ring` can draw one.
 3. **Only `ModBlock` in the render path:** no allocation, locks or system calls.
 4. **Emulation stays pure.** Gizmo's AGENTS.md forbids bypassing the firmware. Modulation there is an extra
    input to the chip, like a wire soldered to a pin. That exception needs your approval in its AGENTS.md.
-5. **The XMOD page uses the synth's active skin.** No fixed colours; checked with a snapshot in each skin.
+5. **Everything is declared:** every source and every destination, or a written reason why not (section 5).
+6. **One unique id per instance** (section 9).
+7. **The XMOD page uses the synth's active skin.** No fixed colours; checked with a snapshot in each skin.
 
 ## 13. Build order
 
 | Step | Work | Done when |
 |---|---|---|
 | **0. Spikes** | Shared memory inside Logic, Live, Bitwig (each hosting mode) and REAPER; ring on Apple silicon; song position under latency compensation | Table of host × transport filled in |
-| **1. Core** | `zerosize-xmod`, loopback, `zerosize-xmod-link`, roles, edit requests | Three test plugins in separate processes: one source moves two receivers, edited from the third |
+| **1. Core** | `zerosize-xmod`, loopback, `zerosize-xmod-link`, roles, edit requests, completeness tests | Three test plugins in separate processes: one source moves two receivers, edited from the third |
 | **2. XMOD and pilots** | The page; Heliosyn and VXT at control rate | One Heliosyn LFO moves every open Heliosyn and VXT, edited from any of them; bit-identical without routes |
 | **3. Audio rate** | Audio lanes and resampling: Heliosyn destinations, VXT external input | Measured delay is constant in every supported host |
 | **4. Roll-out** | Gizmo, Bluebox, digicore, eight-rs, K5000RS | Each passes the shared conformance tests |
@@ -367,7 +407,8 @@ synths influence each other. Each synth would store its own part, as with routes
 |---|---|
 | Sandboxed macOS hosts block shared memory | Step 0; temp-file fallback; host bus as a last resort |
 | Hosts that render tracks ahead (REAPER, possibly others) | Show LATE; document the setting; host-bus link |
-| VXT's voice code is Roland's and unmapped | Find the hook before promising more than its five controllers ([synths.md](synths.md#vxt-pilot)) |
+| VXT's hooks are addresses in Roland's OS 2.02 | Check the code there at start-up; if it differs, fall back to the five controllers ([synths.md](synths.md#vxt-pilot)) |
+| Envelopes and LFOs inside original firmware are not located yet | Search for them as was done for VXT's matrix ([synths.md](synths.md#sources-still-to-find)) |
 | One-to-all makes feedback easy to create | Clamps, limiter, MUTE ALL ROUTES; LEVEL to ALL starts at a low depth |
 | CPU: Bluebox runs at only about 1.7× real time, per its README | Offsets only where routed; no extra oversampling |
 | Mapped files on macOS may stall on disk writes | Measure in step 0; prefer `shm_open` |

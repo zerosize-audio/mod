@@ -2,7 +2,7 @@
 
 How each synth implements `Modulate`. Read [design.md](design.md) first for tiers, units and timing.
 
-This comes from reading the source. The synths were not built or run, except for the FSVR engine in eight-rs. Hooks marked † were checked
+This comes from reading the source. Only VXT and eight-rs's FSVR engine were built and run. Hooks marked † were checked
 twice. File names and lines refer to the commits in the last section and will drift.
 
 ## Overview
@@ -10,7 +10,7 @@ twice. File names and lines refer to the commits in the last section and will dr
 | Synth | Renders on | Engine rate | Latency | Best destination today | Audio-rate work | Order |
 |---|---|---|---|---|---|---|
 | Heliosyn | Worker | 44.1 kHz | ~1600 fr | 8 per voice, audio rate | Small | Pilot |
-| VXT | Worker | 44.1 kHz | 1024 fr | 5 controllers, 7-bit, into 79 destinations | Audio input now; more needs mapping | Pilot |
+| VXT | Worker | 44.1 kHz | 1024 fr | All 78 matrix destinations; pitch at 1378 Hz | Audio input now | Pilot |
 | Gizmo | Worker | 44.1 kHz | ≥512 fr | Chip registers per voice | Medium | 3 |
 | Bluebox | Worker | 48 kHz, analog 96–768 kHz | ~1600 fr | 8 control voltages per voice | Medium | 4 |
 | digicore | Audio thread | 121 kHz | ~32 fr | Speed, filter, volume | Medium | 5 |
@@ -24,7 +24,7 @@ Which port each synth moves when one source is routed to every synth. "–" mean
 | Synth | PITCH | CUTOFF | RESONANCE | SHAPE | LEVEL | PAN | AUDIO IN |
 |---|---|---|---|---|---|---|---|
 | Heliosyn | VCO 1 + 2 | Cutoff | Resonance | Pulse width 1 + 2 | VCA | – | Filter input |
-| VXT (if mapped) | OSC 1 + 2 pitch | COSM 1 + 2, if they hold a filter | – | OSC time / PW | TVA level | TVA pan | Ext In |
+| VXT | OSC 1 + 2 pitch | COSM 1 + 2, if they hold a filter | – | OSC time / PW | TVA level | TVA pan | Ext In |
 | Gizmo | Step | K1 + K2 | Resonant modes only | – | LVOL + RVOL | LVOL, RVOL | ESP input |
 | Bluebox | Needs work | Channel 4 | Channel 6 | Channel 0 | Channel 7 | `drain_mixed` | Filter input |
 | digicore | Speed | Firmware filter | – | Fold | Output gain | – | – |
@@ -67,37 +67,58 @@ Feeding it from a route gives the original panel a real external modulator, as o
 ## VXT (pilot)
 
 VXT runs Roland's own OS on an emulated SH-4. Oscillators, COSM filters, envelopes and LFOs are that OS's code, so there
-is no Rust function to add an offset to. There are three ways in, in the order to build them.
+is no Rust function to add an offset to. **The hook is inside the OS, and it has been found and tried** in a scratch copy.
 
-**1. The synth's own matrix. Works with today's code.** C1, C2, Pad X, Pad Y and Beam reach the OS as CC 20–24 †, and a
-patch's eight matrix slots send each to any of 79 destinations. The engine already delivers MIDI at an exact cycle; only
-the plugin sends these at the start of the block. Limits: 7 bits, and only what the current patch routes. XMOD shows where
-each controller goes in this patch.
+### The matrix hook
 
-**2. External audio. Works with today's code.** `push_ext_audio` † takes 44.1 kHz audio, and an oscillator set to **Ext In**
-runs it through COSM. This is the audio-rate route. The input drops old frames when it runs behind, so it needs
-song-position reads first.
+The OS adds up its eight matrix slots per destination in one routine. The emulator stops there and adds the SDK's offset
+to the sum, before the OS limits it. No slot is used and the patch does not change.
 
-**3. The matrix result inside the OS. The real goal.** The OS must work out each destination's modulation somewhere before it
-sets up a voice. If the emulator stops there and adds the SDK's offset to the result, all 79 destinations open up at full
-resolution, without using a matrix slot or changing the patch.
+| Address (OS 2.02) | What happens there | What the hook does |
+|---|---|---|
+| `894ea246`, `894ea318` | A voice's matrix record is ready (new note; later update) | Mark routed destinations as in use: masks at record `+0x0c…+0x20` |
+| `894e6f6c` | The OS checks if any slot changed | Say yes, once per update |
+| `894e6fee` | Sum in `r7`, destination in `r14` | Add the offset |
+| `894e7980`, `894e79e0`, `894e7a42` | The same sum for CHO-SEND, REV-SEND and TVA-PAN | Add the offset |
 
-- **The mechanism exists.** The HD editor stops the CPU at 11 addresses in OS 2.02 (`Jit::set_extra_stops` †) and compiled
-  code runs at full speed everywhere else. It only reads today; writing at a stop has not been tried.
-- **The address is not known.** To find it: load one snapshot twice, send a different controller value to each copy, run a
-  few milliseconds and compare memory. Repeat per destination. The tools are in the repo (`poc --watch`, `--dump-bin`,
-  `--trace-pc`, `Machine::fork`).
-- **The rate is the OS's own control rate**, which this will also measure. Audio-rate cutoff stays out of reach.
-- It depends on OS 2.02, as the HD editor already does. If the code at the address does not match, fall back to way 1.
+The OS numbers destinations differently from the panel. The full mapping is known.
 
-**This search is VXT's first task**, because it decides how far VXT can follow a route to ALL. Until it succeeds, VXT only
-follows where its patch already uses one of the five controllers.
+| Check (x86-64) | Result |
+|---|---|
+| Hook on, nothing routed | Bit-identical (1.8 s, 4 notes) |
+| OSC 1 pitch, offset −4000 / 0 / +4000 | 101 / 131 / 171 Hz; back to normal after removing the hook |
+| Patch memory while routed | Unchanged |
+| Hook against a real matrix slot, 78 destinations on 4 patches | Same audio to 6 decimals, except MFX1 on 2 patches |
+| Destinations that changed the sound in that test | 59; the other 19 did nothing on these patches, by either way |
+| CPU, 8 voices, one core | 13.9 % → 14.0 % on, 14.3 % routed |
 
-**Sources.** Output and the eight pre-effect channels at 44.1 kHz. LFOs and envelopes should turn up in the same search.
+**The rate is low: about 90 updates per second per voice,** and about 50 with eight notes held. The OS recomputes only
+when a controller moves, so the SDK must also send a controller that the patch does not use. Updates came 0–5 ms after
+it. That suits slow LFOs, envelopes and macros, not audio.
+
+### The fast pitch hook
+
+The voice loop reads each voice's pitch once per 32 samples at `8950cdf6`, **1378 times a second**, with no controller
+needed. Scaling the value there (`fr3`) by a 100 Hz sine, 0.05 octave deep, raised the FM sideband from −90 to −62 dB.
+Other destinations probably have a similar point in the same loop. **Finding the one for the COSM filters comes next.**
+
+### The other two ways in
+
+- **The five controllers** (CC 20–24 †) work with today's code, at 7 bits, where the patch routes them. This is the
+  fallback if the OS is not 2.02.
+- **External audio.** `push_ext_audio` † takes 44.1 kHz audio, and an oscillator set to **Ext In** runs it through COSM.
+  This is the only true audio-rate route. The input drops old frames when it runs behind, so it needs song-position reads.
+
+**Sources.** Output and the eight pre-effect channels at 44.1 kHz. Oscillators, envelopes and LFOs are still to find: the
+OS's matrix offers only controllers, velocity and key as sources, so it does not lead to them.
 
 **Watch for**
-- Snapshots and saved projects must not contain an offset. Add it to a copy the OS recomputes, never to the patch.
-- The matrix has only eight slots and patches use them. Do not borrow one: that edits the patch.
+- A destination routed at zero depth is not bit-identical: with 75 routed, output differed by −14 dB. The cause is
+  unknown. A mapping bug is unlikely, since the hook matches a real slot.
+- MFX1 needs its own look. It belongs to the whole patch, not to one voice.
+- `set_extra_stops` holds one list, and the HD editor already uses it. The two lists must be merged.
+- The hook must also run while the engine looks for idle loops, as the HD editor's does. Otherwise updates go missing.
+- An offset stays in a voice's working memory until its next update. A snapshot taken then would contain it.
 - Background compilation makes output differ between runs, so "bit-identical" must be tested with exact timing.
 
 ## Gizmo
@@ -242,6 +263,24 @@ and after its amplifier (44.1 kHz).
 - Envelopes run in the FR30 firmware; only their effect on registers can be published.
 - Notes are quantised to 32 frames, so routes cannot be tighter than that against note starts.
 - The additive waveform comes from a 256-point table, so deep FM will alias.
+
+## Sources still to find
+
+Every synth must publish its oscillators, envelopes and LFOs. These are not reachable yet:
+
+| Synth | Missing | Where they are |
+|---|---|---|
+| VXT | Oscillators, envelopes, LFOs | Roland's OS; search as for the matrix hook |
+| Gizmo | LFOs, envelopes other than the K1, K2 and volume ramps | Firmware memory |
+| Bluebox | Separate LFOs and envelopes (today only mixed into the control voltages) | DSP memory |
+| K5000RS | Envelopes themselves (today only their effect on registers) | FR30 firmware |
+| Heliosyn | Wavetable position | TMS320C25 firmware |
+| eight-rs | All of them, until FSVR has taps | Already computed in FSVR |
+
+digicore has no envelopes or LFOs; it publishes its level, slice, trigger and beat instead.
+
+The method that worked on VXT: change one value in copies of the same snapshot, compare memory, then trace which
+instruction wrote the difference.
 
 ## The DSP libraries
 
