@@ -1,0 +1,17 @@
+[package]
+name = "zerosize-xmod"
+description = "Lets every synth modulate, and be modulated by, every other synth that is running"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/xmod", "examples/native", "examples/firmware"]
+exclude = ["spikes/link"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zerosize-audio/mod"
+publish = false
+
+[workspace.dependencies]
+zerosize-xmod = { path = "crates/xmod" }
+
+[workspace.lints.rust]
+# The library itself forbids it. One test needs an allocator that counts.
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Synths call sources and destinations by names that end alike.
+module_name_repetitions = "allow"
+# Audio code converts between sample counts and floats all the time.
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+cast_lossless = "allow"
+# Exact comparison is what "bit-identical" means.
+float_cmp = "allow"
+
+[profile.dev]
+opt-level = 1

@@ -1,0 +1,229 @@
+//! Reading a lane at the right moment.
+//!
+//! Every source counts the frames it has rendered. That count, its *stream*, never jumps, so lanes are addressed by it.
+//! Two plugins of one song differ by a constant number of frames, however often the song loops or jumps. The song
+//! position is used once, to find that constant.
+
+use crate::{
+    link::{CHUNK, CONTROL_STEP, Chunk, Head, LaneReader},
+    math::{Glide, Sinc, sane},
+    plan::RouteState,
+};
+
+/// More delay than this is a lost source, not a late one.
+const MAX_DELAY: i64 = 16_384;
+
+/// Plugins that convert rates round their song position. Smaller differences than this mean nothing.
+const ROUNDING: i64 = 16;
+
+/// Where the receiver is, and what it needs to convert.
+pub(crate) struct Now<'a> {
+    /// Host frames rendered before this block.
+    pub(crate) stream: f64,
+    pub(crate) song: f64,
+    pub(crate) playing: bool,
+    /// The host's sample rate.
+    pub(crate) rate: f64,
+    /// Host frames per engine frame.
+    pub(crate) ratio: f64,
+    /// The longest block the host may ask for.
+    pub(crate) host_buffer: i64,
+    pub(crate) sinc: Option<&'a Sinc>,
+}
+
+/// A lane being read.
+pub(crate) struct Line {
+    reader: Box<dyn LaneReader>,
+    /// The source's stream minus ours, for the same moment of the song.
+    offset: Option<i64>,
+    /// The offset comes from the song, not from who happened to render first.
+    by_song: bool,
+    /// Another offset that the song suggests, and for how many frames it has.
+    doubt: (i64, f64),
+    delay: i64,
+    seen: i64,
+    /// Frames that were missing since the source last moved.
+    missing: i64,
+    stalled: f64,
+    chunk: Chunk,
+    last: f32,
+    presence: Glide,
+    pub(crate) gain: Glide,
+}
+
+impl Line {
+    pub(crate) fn new(reader: Box<dyn LaneReader>) -> Self {
+        let mut presence = Glide::default();
+        presence.go(1.0, 1);
+        presence.next();
+        Self {
+            reader,
+            offset: None,
+            by_song: false,
+            doubt: (0, 0.0),
+            delay: 0,
+            seen: i64::MIN,
+            missing: 0,
+            stalled: 0.0,
+            chunk: Chunk::EMPTY,
+            last: 0.0,
+            presence,
+            gain: Glide::default(),
+        }
+    }
+
+    pub(crate) fn delay(&self) -> u32 {
+        self.delay as u32
+    }
+
+    /// Look for the source again, because our own stream or format has changed.
+    pub(crate) fn unlock(&mut self) {
+        self.offset = None;
+    }
+
+    /// Fills `out` with the source, at the engine's rate. The state is `Waiting` or `OtherRate` if there is no signal.
+    pub(crate) fn fetch(
+        &mut self,
+        now: &Now<'_>,
+        control: bool,
+        extra_ms: f32,
+        window: &mut [f32],
+        out: &mut [f32],
+    ) -> RouteState {
+        let Some(head) = self.reader.head() else { return RouteState::Waiting };
+        let moved = head.end != self.seen;
+        self.seen = head.end;
+        if head.rate != now.rate {
+            return if control { self.newest_value(&head, out) } else { RouteState::OtherRate };
+        }
+        if moved {
+            if self.missing > 0 && self.stalled < 0.1 * now.rate {
+                self.delay += (self.missing + 63) / 64 * 64;
+            } else if self.missing > 0 {
+                self.offset = None;
+            }
+            (self.missing, self.stalled) = (0, 0.0);
+        }
+        let host_frames = out.len() as f64 * now.ratio;
+        let offset = self.align(&head, now, control, host_frames);
+
+        let reach = if control { 1e6 } else { MAX_DELAY as f64 };
+        let extra = (f64::from(extra_ms) * 0.001 * now.rate).min(reach).round();
+        let start = now.stream + offset as f64 - self.delay as f64 - extra;
+        let step = if control { CONTROL_STEP as f64 } else { 1.0 };
+        let (start, ratio) = (start / step, now.ratio / step);
+        let end = start + (out.len() - 1) as f64 * ratio;
+        let (first, last) = match (control, now.sinc) {
+            (true, _) => (start.floor() as i64, end.floor() as i64 + 1),
+            (false, None) => (start.floor() as i64, end.floor() as i64),
+            (false, Some(s)) => (start.floor() as i64 + 1 - s.half() as i64, end.floor() as i64 + s.half() as i64),
+        };
+
+        if first * (step as i64) < head.start {
+            return RouteState::Waiting;
+        }
+        let missing = (last + 1) * step as i64 - head.end;
+        let window = &mut window[..(last + 1 - first) as usize];
+        if missing > 0 || !self.read(first, window) {
+            if missing <= 0 || self.delay > MAX_DELAY {
+                // So old that it has been overwritten.
+                self.offset = None;
+            }
+            self.missing = self.missing.max(missing);
+            self.stalled += host_frames;
+            if !control {
+                self.presence.go(0.0, (0.005 * now.rate / now.ratio) as u32);
+            }
+            for y in out {
+                *y = self.last * self.presence.next();
+            }
+            return if self.stalled < 0.1 * now.rate { RouteState::Late } else { RouteState::Stopped };
+        }
+
+        self.presence.go(1.0, (0.005 * now.rate / now.ratio) as u32);
+        for (i, y) in out.iter_mut().enumerate() {
+            let x = start + i as f64 * ratio;
+            let k = (x.floor() as i64 - start.floor() as i64) as usize;
+            let fraction = (x - x.floor()) as f32;
+            let value = match (control, now.sinc) {
+                (true, _) => window[k] + (window[k + 1] - window[k]) * fraction,
+                (false, None) => window[k],
+                (false, Some(sinc)) => sinc.at(&window[k..], fraction),
+            };
+            self.last = value;
+            *y = value * self.presence.next();
+        }
+        RouteState::Live
+    }
+
+    /// Finds the constant between the two streams.
+    fn align(&mut self, head: &Head, now: &Now<'_>, control: bool, host_frames: f64) -> i64 {
+        let streams = (head.stream - now.stream).round() as i64;
+        // Two hosts have two songs. Then the song says nothing about our streams.
+        let by_song = (head.playing && now.playing)
+            .then(|| ((head.stream - head.song) - (now.stream - now.song)).round() as i64)
+            .filter(|by_song| (by_song - streams).abs() <= MAX_DELAY);
+        if let (Some(offset), Some(by_song)) = (self.offset, by_song) {
+            // When the song jumps, one of the two gets there first. Only a lasting difference counts.
+            let again = (by_song - self.doubt.0).abs() <= ROUNDING;
+            if (by_song - offset).abs() <= ROUNDING {
+                (self.doubt, self.by_song) = ((0, 0.0), true);
+            } else if !self.by_song || (again && self.doubt.1 > 0.1 * now.rate) {
+                self.offset = None;
+            } else {
+                self.doubt = (by_song, if again { self.doubt.1 } else { 0.0 } + host_frames);
+            }
+        }
+        if let Some(offset) = self.offset {
+            return offset;
+        }
+        let offset = by_song.unwrap_or(streams);
+        let look = match (control, now.sinc) {
+            (true, _) => CONTROL_STEP,
+            (false, None) => 0,
+            (false, Some(sinc)) => sinc.half() as i64 + 1,
+        };
+        (self.offset, self.by_song) = (Some(offset), by_song.is_some());
+        self.doubt = (0, 0.0);
+        self.missing = 0;
+        self.delay = now.host_buffer + look + i64::from(head.trail);
+        offset
+    }
+
+    fn read(&mut self, first: i64, out: &mut [f32]) -> bool {
+        let mut done = 0;
+        while done < out.len() {
+            let at = first + done as i64;
+            let (n, skip) = (at.div_euclid(CHUNK as i64), at.rem_euclid(CHUNK as i64) as usize);
+            let count = (CHUNK - skip).min(out.len() - done);
+            let part = &mut out[done..done + count];
+            let position = n * CHUNK as i64;
+            let has_it = |chunk: &Chunk| chunk.position == position && chunk.len as usize >= skip + count;
+            let ready = has_it(&self.chunk) || (self.reader.chunk(n, &mut self.chunk) && has_it(&self.chunk));
+            if !ready {
+                self.chunk.position = i64::MIN;
+                return false;
+            }
+            for (y, x) in part.iter_mut().zip(&self.chunk.samples[skip..]) {
+                *y = sane(*x);
+            }
+            done += count;
+        }
+        true
+    }
+
+    /// A control source in a host with another sample rate: positions mean nothing, so follow its newest value.
+    fn newest_value(&mut self, head: &Head, out: &mut [f32]) -> RouteState {
+        let mut value = [self.last];
+        if !self.read(head.end / CONTROL_STEP - 1, &mut value) {
+            return RouteState::Waiting;
+        }
+        let step = (value[0] - self.last) / out.len() as f32;
+        for y in out {
+            self.last += step;
+            *y = self.last;
+        }
+        self.last = value[0];
+        RouteState::Live
+    }
+}

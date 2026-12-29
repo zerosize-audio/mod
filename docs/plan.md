@@ -19,7 +19,7 @@ shows it, so an untested host degrades visibly instead of failing silently.
 iceoryx2 with file-backed lanes was tested between separate processes on macOS, Windows and Linux, and inside a macOS App
 Sandbox ([design.md, section 7](design.md#7-shared-memory)). The spike stays in CI until step 2 replaces it.
 
-## Step 1. Core: `zerosize-xmod`
+## Step 1. Core: `zerosize-xmod`: done
 
 | # | Task | Done when |
 |---|---|---|

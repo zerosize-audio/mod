@@ -1,0 +1,11 @@
+cutoff
+decay
+env
+lfo
+lfo_speed
+pitch
+tick_counter
+tune
+voices
+volume
+wave

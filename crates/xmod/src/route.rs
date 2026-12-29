@@ -1,0 +1,323 @@
+//! Instances and the routes between them. This is what a synth saves, and what synths tell each other.
+
+use std::{collections::BTreeMap, fmt, str::FromStr};
+
+use serde::{Deserialize, Serialize, de::Error as _};
+
+use crate::{Curve, DestInfo, DestRole, Rate, SourceInfo, SourceRole, Unit};
+
+macro_rules! random_id {
+    ($(#[$meta:meta])* $name:ident($int:ty)) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(pub $int);
+
+        impl $name {
+            /// A new random id.
+            ///
+            /// # Panics
+            ///
+            /// If the operating system has no random numbers.
+            #[must_use]
+            pub fn random() -> Self {
+                let mut bytes = [0; size_of::<$int>()];
+                getrandom::fill(&mut bytes).expect("the operating system provides random numbers");
+                Self(<$int>::from_le_bytes(bytes))
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{:0width$x}", self.0, width = 2 * size_of::<$int>())
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({self})", stringify!($name))
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = std::num::ParseIntError;
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                <$int>::from_str_radix(s, 16).map(Self)
+            }
+        }
+
+        // As text: JSON numbers do not hold this many digits.
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                String::deserialize(deserializer)?.parse().map_err(D::Error::custom)
+            }
+        }
+    };
+}
+
+random_id! {
+    /// Identifies one running plugin. No two instances ever have the same.
+    InstanceId(u128)
+}
+random_id! {
+    /// Identifies one route.
+    RouteId(u64)
+}
+
+/// Where a route starts.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum From {
+    /// One source of one synth.
+    Port {
+        /// The synth.
+        instance: InstanceId,
+        /// The source's id.
+        port: String,
+    },
+    /// The sum of this source on every other synth.
+    All(SourceRole),
+}
+
+/// Where a route ends.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum To {
+    /// One destination of one synth.
+    Port {
+        /// The synth.
+        instance: InstanceId,
+        /// The destination's id.
+        port: String,
+    },
+    /// Every synth that has this role.
+    All(DestRole),
+}
+
+/// One connection.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Route {
+    /// Identifies the route in edits.
+    pub id: RouteId,
+    /// Where it starts.
+    pub from: From,
+    /// Where it ends.
+    pub to: To,
+    /// Offset in the destination's unit when the source is at 1.
+    pub depth: f32,
+    /// Shape of the source.
+    pub curve: Curve,
+    /// Silent, but not forgotten.
+    pub muted: bool,
+    /// To ALL only: each synth hears the source this much later than the one before it.
+    pub spread_ms: f32,
+    /// To ALL only: the source's own synth takes part too.
+    pub include_self: bool,
+    /// To ALL only: synths that see the route for the first time take part. Switch it off once the route exists, and
+    /// those that are running stay while later ones are left out.
+    pub new_synths_join: bool,
+}
+
+impl Route {
+    /// A plain route with a new id.
+    #[must_use]
+    pub fn new(from: From, to: To, depth: f32) -> Self {
+        Self {
+            id: RouteId::random(),
+            from,
+            to,
+            depth,
+            curve: Curve::default(),
+            muted: false,
+            spread_ms: 0.0,
+            include_self: false,
+            new_synths_join: true,
+        }
+    }
+
+    /// The synth that stores this route: the one it cannot work without. `None` for ALL to ALL, which is not offered.
+    #[must_use]
+    pub fn keeper(&self) -> Option<InstanceId> {
+        match (&self.from, &self.to) {
+            (_, To::Port { instance, .. }) | (From::Port { instance, .. }, To::All(_)) => Some(*instance),
+            (From::All(_), To::All(_)) => None,
+        }
+    }
+
+    /// Makes the route belong to a copy of the synth that kept it.
+    pub(crate) fn moved(mut self, original: InstanceId, copy: InstanceId) -> Self {
+        self.id = RouteId::random();
+        if let From::Port { instance, .. } = &mut self.from
+            && *instance == original
+        {
+            *instance = copy;
+        }
+        if let To::Port { instance, .. } = &mut self.to
+            && *instance == original
+        {
+            *instance = copy;
+        }
+        self
+    }
+
+    /// Edits come from other plugins: replace what is not a usable number.
+    pub(crate) fn sanitized(mut self) -> Self {
+        self.depth = crate::math::sane(self.depth);
+        self.spread_ms = crate::math::sane(self.spread_ms).clamp(0.0, 10_000.0);
+        self
+    }
+}
+
+/// A change that one synth asks another to make.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Edit {
+    /// Add this route, or replace the one with the same id.
+    Put(Route),
+    /// Remove a route.
+    Remove(RouteId),
+    /// Set this synth's own share in a route to ALL.
+    Amount(RouteId, f32),
+    /// Rename the instance.
+    Rename(String),
+}
+
+/// A source, as other synths see it.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct SourceCard {
+    pub id: String,
+    pub group: String,
+    pub name: String,
+    pub rate: Rate,
+    pub bipolar: bool,
+    pub role: Option<SourceRole>,
+}
+
+/// A destination, as other synths see it.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct DestCard {
+    pub id: String,
+    pub group: String,
+    pub name: String,
+    pub rate: Rate,
+    pub unit: Unit,
+    pub max_depth: f32,
+    pub role: Option<DestRole>,
+}
+
+impl std::convert::From<&SourceInfo> for SourceCard {
+    fn from(i: &SourceInfo) -> Self {
+        Self {
+            id: i.id.0.into(),
+            group: i.group.into(),
+            name: i.name.into(),
+            rate: i.rate,
+            bipolar: i.bipolar,
+            role: i.role,
+        }
+    }
+}
+
+impl std::convert::From<&DestInfo> for DestCard {
+    fn from(i: &DestInfo) -> Self {
+        Self {
+            id: i.id.0.into(),
+            group: i.group.into(),
+            name: i.name.into(),
+            rate: i.rate,
+            unit: i.unit,
+            max_depth: i.max_depth,
+            role: i.role,
+        }
+    }
+}
+
+/// Everything an instance tells the others about itself.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Card {
+    /// Unique id.
+    pub id: InstanceId,
+    /// Name the user sees, such as `VXT 2`.
+    pub name: String,
+    /// The synth, such as `VXT`.
+    pub synth: String,
+    /// The synth's version.
+    pub version: String,
+    /// What it sends.
+    pub sources: Vec<SourceCard>,
+    /// What it accepts.
+    pub dests: Vec<DestCard>,
+    /// The routes it stores.
+    pub routes: Vec<Route>,
+    /// Its own share in routes to ALL that others store.
+    pub amounts: BTreeMap<RouteId, f32>,
+    /// The sources of others that it listens to.
+    pub listens: Vec<(InstanceId, String)>,
+    /// It cannot send any more sources.
+    pub lanes_full: bool,
+    /// Somebody pressed MUTE ALL ROUTES here.
+    pub mute_all: bool,
+}
+
+/// What a plugin keeps in its saved state.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub(crate) struct Saved {
+    pub(crate) format: u32,
+    pub(crate) id: InstanceId,
+    pub(crate) name: String,
+    pub(crate) routes: Vec<Route>,
+    pub(crate) amounts: BTreeMap<RouteId, f32>,
+}
+
+impl Saved {
+    pub(crate) const FORMAT: u32 = 1;
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok().filter(|s: &Self| s.format == Self::FORMAT)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_survive_text() {
+        let id = InstanceId::random();
+        assert_ne!(id, InstanceId::random());
+        assert_eq!(id.to_string().parse(), Ok(id));
+        assert_eq!(id.to_string().len(), 32);
+    }
+
+    #[test]
+    fn a_route_is_kept_where_it_cannot_do_without() {
+        let (a, b) = (InstanceId(1), InstanceId(2));
+        let port = |instance| From::Port { instance, port: "lfo".into() };
+        let to = |instance| To::Port { instance, port: "pitch".into() };
+        assert_eq!(Route::new(port(a), to(b), 1.0).keeper(), Some(b));
+        assert_eq!(Route::new(port(a), To::All(DestRole::Pitch), 1.0).keeper(), Some(a));
+        assert_eq!(Route::new(From::All(SourceRole::Level), to(b), 1.0).keeper(), Some(b));
+        assert_eq!(Route::new(From::All(SourceRole::Level), To::All(DestRole::Pitch), 1.0).keeper(), None);
+    }
+
+    #[test]
+    fn saved_state_round_trips_and_rejects_nonsense() {
+        let id = InstanceId::random();
+        let route = Route::new(From::All(SourceRole::Lfo), To::Port { instance: id, port: "cutoff".into() }, 0.3);
+        let saved = Saved {
+            format: Saved::FORMAT,
+            id,
+            name: "VXT 1".into(),
+            amounts: [(route.id, 0.5)].into(),
+            routes: vec![route],
+        };
+        let text = serde_json::to_string(&saved).unwrap();
+        assert_eq!(Saved::parse(&text), Some(saved));
+        assert_eq!(Saved::parse("{}"), None);
+        assert_eq!(Saved::parse(&text.replace("\"format\":1", "\"format\":99")), None);
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "example-firmware"
+description = "An instrument without a plugin framework that shows how to use XMOD"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+zerosize-xmod.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+example-native = { path = "../native" }

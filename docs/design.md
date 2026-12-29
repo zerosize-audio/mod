@@ -144,9 +144,8 @@ What the synths' code adds:
 
 ## 5. The trait
 
-The API below compiled as one piece on Rust 1.100, edition 2024, and ran with three toy synths and an in-process link: a
-route to one synth, a route to ALL made from a third synth's page, and a feedback loop. That checked its shape only; timing
-and shared memory were not part of it. The declaration rules further down were tried in a separate sketch.
+This is the API as built in [crates/xmod](../crates/xmod), shortened. Two example synths use it:
+[a native one](../examples/native) and [one that runs firmware](../examples/firmware).
 
 ```rust
 pub trait Modulate: Sized + 'static {
@@ -194,21 +193,23 @@ An instance has two halves, so the audio path never touches the page or saved st
 ```rust
 let (mut engine, panel) = studio.join::<MySynth>(&info, saved_state);
 
-// Engine: moves to whichever thread renders, audio or worker. Never blocks, never allocates after `prepare`.
-engine.prepare(max_frames);
-engine.render(&mut synth, clock, &notes, macros, [left, right]);
+// Engine: moves to whichever thread renders, audio or worker. Never waits, never allocates after `prepare`.
+engine.prepare(Format { host_rate, engine_rate, host_buffer, engine_buffer });
+engine.render(&mut synth, Clock { song, playing }, &notes, macros, [left, right]);
 
 // Panel: stays with the plugin and its editor. Edits routes, draws the page, saves.
-panel.connect((source_instance, "lfo1"), Target::Port("cutoff"), 1.5);
+panel.connect(From::Port { instance: vxt, port: "lfo1".into() }, To::All(DestRole::Cutoff), 1.5)?;
 let state = panel.save();
 ```
 
-`Clock` is the song position of the block's **input**, playing, and the host's and engine's rates. A plugin that renders on
-a worker sends that position along with the block. `notes` are plain MIDI key, channel, velocity and frame.
+`song` is the song position of the block's **input**, in host frames. A plugin that renders on a worker sends that position
+along with the block. `notes` are plain MIDI key, channel, velocity and frame. Edits work the same wherever a route is
+stored: the panel passes them on to the synth that keeps it.
 
 **Several voices, one signal.** Firmware picks the voices, so a synth passes the slot and key with each tap. The SDK folds
 them: **Newest** follows the last note played (LFOs, envelopes); **Sum** adds all voices (oscillators). If one key sounds
-several voices, Newest takes the first one tapped. In v1 every voice of a receiver gets the same offset. Section 10 adds
+several voices, Newest takes the first one tapped. Until the voice of a new note starts,
+the one before it goes on. In v1 every voice of a receiver gets the same offset. Section 10 adds
 voice-to-voice routes, and the `Voice` argument is already in the trait so that synths will not change for it.
 
 **Stepped values.** Some firmware updates slowly; VXT's envelopes step every 11 ms. The source states that as `glide_ms`
@@ -227,10 +228,10 @@ compiler can see it, and a shared test where it cannot:
 | A port, but no description of it | Compile error: `match` is not exhaustive | Yes |
 | An oscillator, envelope or LFO to the voice struct | Compile error: `render` takes the struct apart field by field, with no `..` | Yes |
 | A host parameter | Test: `inventory()` returns it and no port has its id | Yes |
-| A value inside original firmware | Test: `inventory()` includes the firmware's own table, such as VXT's 78 matrix destinations and 20 sources per voice | No |
+| A value inside original firmware | Test: `inventory()` includes the firmware's own table, such as VXT's 78 matrix destinations and 20 sources per voice | Yes, on fake firmware |
 | A source that is declared but never published | Test: listens to every source and expects a signal | Yes |
-| A destination that is declared but does nothing | Test: moves every destination and expects the output to change | No |
-| A renamed or deleted port id | Test: compares with a list of ids kept in the repo | No |
+| A destination that is declared but does nothing | Test: moves every destination and expects the output to change | Yes |
+| A renamed or deleted port id | Test: compares with a list of ids kept in the repo | Yes |
 
 - **Leaving something out is allowed, but only in writing:** `NotShared { why }`. XMOD can show the reason.
 - **The limits.** The compiler cannot stop someone writing `_ =>` or `..`. Clippy's `wildcard_enum_match_arm` denies the
@@ -267,9 +268,12 @@ samples read from another plugin become 0.
 
 This is the hard part, and it decides whether audio-rate routes sound right.
 
-**Stamping.** Each sample carries the song position of the input that caused it, not when it is heard. A
-worker synth stamps from its worker, so its 33 ms of look-ahead does not become 33 ms of modulation
-delay.
+**Stamping.** Every source counts the host frames it has rendered. That count, its **stream**, never jumps, so lanes are
+addressed by it. With each block the source also publishes the song position of the input it rendered, not of the moment it
+is heard. A worker synth stamps from its worker, so its 33 ms of look-ahead does not become 33 ms of modulation delay.
+
+**Lining up.** Two synths of one song differ by a constant number of frames. The receiver works out that constant from the
+song positions, and keeps it when the song loops or jumps. It looks for a new one only if the song has disagreed for 0.1 s.
 
 **Fixed delay.** The host may run A before B in one cycle and B before A in the next. The receiver
 therefore always reads at `position − D`, with
@@ -287,8 +291,8 @@ I simulated 20,000 cycles with random order, buffer sizes up to 512 and uneven s
 | **612** | 100 | **0** |
 
 This assumes both plugins run in the same host cycle. REAPER's anticipative FX breaks that assumption, and other hosts may
-too. **So the delay is measured, not assumed:** a route starts at this D. If its data arrives late, it raises D once to cover
-what it saw, and the page shows the new delay. It never changes D back while playing.
+too. **So the delay is measured, not assumed:** a route starts at this D. If its data arrives late, it raises D to cover
+what it saw, rounded up to 64 frames, and the page shows the new delay. It never changes D back while playing.
 
 **What it means musically.** At 48 kHz, 512 frames is 10.7 ms and 128 is 2.7 ms. A steady FM modulator
 is only phase-shifted. Attacks and one-shot envelopes are audibly late, so there are two modes:
@@ -303,11 +307,15 @@ for the source. That needs a spike, and must never happen inside a feedback loop
 
 **Feedback** (A modulates B modulates A) is allowed. Every route has a delay, so it is always computable.
 
-**Transport stopped.** There is no shared song position, so the receiver locks to the source's stream and
-holds that offset. The delay is constant but may change after a relock.
+**Transport stopped.** There is no shared song position, so the receiver locks to the source's stream as it finds it and
+holds that offset. When the song starts, it lines up by the song.
 
 **Data not there.** Control routes hold the last value. Audio routes fade to zero in 5 ms, and the UI
-shows LATE. The audio thread never waits.
+shows LATE. After 0.1 s it shows STOPPED, and the receiver lines up again when the source returns. The audio thread never waits.
+
+**Tested** with the loopback link in one process: three synths that modulate each other gave the same output to the last bit
+for 20 random orders and block sizes, and for 10 more with a looping song. Engines at 44.1, 48 and 121.2 kHz were connected in
+all nine combinations; a sine arrived at the expected moment. Real hosts and separate processes are not part of this yet.
 
 **Offline render.** Repeatable only if the host still runs tracks in step. If a source is itself not
 repeatable, neither is the result (VXT documents that its output varies from run to run).
@@ -444,7 +452,7 @@ receiver; if there is none, it uses the source's newest voice. Up to 8 voice lan
 
 | Crate | Contents | Depends on |
 |---|---|---|
-| `zerosize-xmod` | Trait, ports, units, route maths, resampling, test loopback, conformance tests | std |
+| `zerosize-xmod` | Trait, ports, routes, engine, panel, resampling, test loopback, conformance tests | `serde`, `serde_json` (saved state), `getrandom` (ids) |
 | `zerosize-xmod-link` | Lanes, discovery, clock, edit requests | `iceoryx2`, exact version |
 | `zerosize-xmod-ui` | The XMOD page, drawn in the host synth's skin | `zerosize-ui` |
 
@@ -461,8 +469,8 @@ ring yet, though the public `paint_ring` can draw one.
 ## 12. Rules for every synth
 
 1. **No routes, no change.** Output is bit-identical to the version without the SDK, checked in CI.
-2. **Offsets are added after the register or field, never written into it.** Firmware rewrites registers, and
-   saved patches must not pick up modulation.
+2. **Offsets never stay in a register or field.** Add them after it is read, or put the old value back right after the
+   firmware has looked. Firmware rewrites registers, and saved patches must not pick up modulation.
 3. **Only `ModBlock` in the render path:** no allocation, locks or system calls.
 4. **Emulation stays pure.** Gizmo's AGENTS.md forbids bypassing the firmware. Modulation there is an extra
    input to the chip, like a wire soldered to a pin. That exception needs your approval in its AGENTS.md.

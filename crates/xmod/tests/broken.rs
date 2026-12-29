@@ -1,0 +1,134 @@
+//! Conformance has to find what is wrong with these synths.
+
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+
+use zerosize_xmod::{conformance::Conformance, *};
+
+const FINE: u8 = 0;
+const SILENT_SOURCE: u8 = 1;
+const DEAD_DEST: u8 = 2;
+const NEW_PARAMETER: u8 = 3;
+const TAP_CHANGES_SOUND: u8 = 4;
+const NOT_REPEATABLE: u8 = 5;
+const OUT_OF_RANGE: u8 = 6;
+const INFINITE: u8 = 7;
+
+ports! { enum Source { Osc, Hidden } }
+ports! { enum Dest { Level, Pitch } }
+
+#[derive(Default)]
+struct Toy<const BUG: u8> {
+    on: i32,
+    phase: f32,
+}
+
+static MADE: AtomicU8 = AtomicU8::new(0);
+
+impl<const BUG: u8> Modulate for Toy<BUG> {
+    type Source = Source;
+    type Dest = Dest;
+
+    fn source(source: Source) -> Share<SourceInfo> {
+        match source {
+            Source::Osc => Share::Shared(SourceInfo {
+                id: PortId("osc"),
+                group: "OSC",
+                name: "OSC",
+                rate: Rate::Audio,
+                scope: Scope::Global,
+                fold: Fold::Sum,
+                glide_ms: 0.0,
+                bipolar: true,
+                role: None,
+            }),
+            Source::Hidden => Share::NotShared { id: PortId("hidden"), why: "for the test" },
+        }
+    }
+
+    fn dest(dest: Dest) -> Share<DestInfo> {
+        let (id, unit, role) = match dest {
+            Dest::Level => ("level", Unit::Gain, DestRole::Level),
+            Dest::Pitch => ("pitch", Unit::Semitones, DestRole::Pitch),
+        };
+        let (group, name, rate, scope, role) = ("OUT", id, Rate::Audio, Scope::Global, Some(role));
+        Share::Shared(DestInfo { id: PortId(id), group, name, rate, scope, unit, max_depth: 12.0, role })
+    }
+
+    fn inventory(&self) -> Vec<String> {
+        let mut all = vec!["level".to_owned(), "pitch".to_owned()];
+        all.extend((BUG == NEW_PARAMETER).then(|| "chorus".to_owned()));
+        all
+    }
+
+    fn render(&mut self, block: &mut ModBlock<'_, Self>, [left, right]: [&mut [f32]; 2]) {
+        let wanted = block.wanted(Source::Osc);
+        for i in 0..block.frames() {
+            let pitch = block.control(Dest::Pitch, None, i);
+            self.phase = (self.phase + 0.01 * (pitch / 12.0).exp2()).fract();
+            let wave = 2.0 * self.phase - 1.0;
+            if BUG != SILENT_SOURCE {
+                block.tap(Source::Osc, None, i, &[if BUG == OUT_OF_RANGE { 100.0 * wave } else { wave }]);
+            }
+            let offset = if BUG == DEAD_DEST { 0.0 } else { block.control(Dest::Level, None, i) };
+            left[i] = wave * (0.3 + offset) * if self.on > 0 { 1.0 } else { 0.0 };
+            if BUG == INFINITE && offset != 0.0 {
+                left[i] /= 0.0;
+            }
+            if BUG == TAP_CHANGES_SOUND && wanted {
+                left[i] *= 0.99;
+            }
+            right[i] = left[i];
+        }
+    }
+}
+
+fn check<const BUG: u8>(ids: &str) -> Vec<String> {
+    let new = || {
+        let phase = if BUG == NOT_REPEATABLE { f32::from(MADE.fetch_add(1, Relaxed)) / 256.0 } else { 0.0 };
+        Toy::<BUG> { on: 0, phase }
+    };
+    let play = |toy: &mut Toy<BUG>, _, on| toy.on += if on { 1 } else { -1 };
+    Conformance::new(new, play).ids(ids).length(4800, 64).check().err().map_or_else(Vec::new, |p| p.0)
+}
+
+const IDS: &str = "hidden\nlevel\nosc\npitch\n";
+
+#[track_caller]
+fn finds(problems: &[String], expected: &str) {
+    assert!(problems.len() == 1 && problems[0].contains(expected), "{problems:?} should be only {expected:?}");
+}
+
+#[test]
+fn a_good_synth_passes() {
+    assert_eq!(check::<FINE>(IDS), [""; 0]);
+}
+
+#[test]
+fn every_bug_is_found() {
+    finds(&check::<SILENT_SOURCE>(IDS), "osc: is declared as a source, but publishes nothing");
+    finds(&check::<DEAD_DEST>(IDS), "level: is declared as a destination, but moving it changes nothing");
+    finds(&check::<NEW_PARAMETER>(IDS), "chorus: the synth has this parameter, but it is not a port");
+    finds(&check::<TAP_CHANGES_SOUND>(IDS), "listening to the sources changes the output");
+    finds(&check::<NOT_REPEATABLE>(IDS), "does not render the same twice");
+    finds(&check::<OUT_OF_RANGE>(IDS), "osc: goes from");
+    assert!(check::<INFINITE>(IDS)[0].contains("makes the output infinite"));
+}
+
+#[test]
+fn a_renamed_port_is_found() {
+    let problems = check::<FINE>("hidden\nvolume\nosc\npitch\n");
+    assert_eq!(problems.len(), 2);
+    assert!(problems[0].starts_with("volume: is in the list of ids, but there is no such port"));
+    assert!(problems[1].starts_with("level: is a new port"));
+}
+
+#[test]
+fn a_changed_sound_is_found() {
+    let new = Toy::<FINE>::default;
+    let play = |toy: &mut Toy<FINE>, _, on| toy.on += if on { 1 } else { -1 };
+    let mut baseline = Conformance::new(new, play).length(4800, 64).render_plain();
+    let check = |b: &Vec<[f32; 2]>| Conformance::new(new, play).length(4800, 64).baseline(b.clone()).check();
+    assert_eq!(check(&baseline), Ok(()));
+    baseline[2000][0] += 1e-6;
+    finds(&check(&baseline).unwrap_err().0, "the output is not what it was before XMOD");
+}
