@@ -28,6 +28,8 @@ struct Readme;
 mod skill {
     #[doc = include_str!("../../../plugins/zerosize-xmod/skills/xmod-integrate/references/native.md")]
     struct Native;
+    #[doc = include_str!("../../../plugins/zerosize-xmod/skills/xmod-integrate/references/firmware.md")]
+    struct Firmware;
     #[doc = include_str!("../../../plugins/zerosize-xmod/skills/xmod-integrate/references/timing.md")]
     struct Timing;
     #[doc = include_str!("../../../plugins/zerosize-xmod/skills/xmod-integrate/references/page.md")]

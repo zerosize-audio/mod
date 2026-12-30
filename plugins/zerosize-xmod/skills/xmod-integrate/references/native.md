@@ -1,7 +1,7 @@
 # Engines whose code you can change
 
-For synths written in Rust, including emulations whose voice circuits are Rust. An emulated CPU or DSP needs more than this:
-if a value exists only inside firmware, say so and stop there, unless the owner asks for a hook into it.
+For synths written in Rust, including emulations whose voice circuits are Rust. If a value exists only inside an emulated
+CPU or DSP, see [firmware.md](firmware.md).
 
 ## The ports
 

@@ -1,6 +1,6 @@
 //! Instances and the routes between them. This is what a synth saves, and what synths tell each other.
 
-use std::{fmt, str::FromStr};
+use std::{fmt, str::FromStr, sync::Arc};
 
 use serde::{
     Deserialize, Deserializer, Serialize,
@@ -189,12 +189,12 @@ pub struct Card {
     pub synth: String,
     /// The synth's version.
     pub version: String,
-    /// What it sends.
-    #[serde(deserialize_with = "known_items")]
-    pub sources: Vec<SourceCard>,
+    /// What it sends. This never changes while the synth runs, so all copies of the card share it.
+    #[serde(deserialize_with = "known_ports")]
+    pub sources: Arc<[SourceCard]>,
     /// What it accepts.
-    #[serde(deserialize_with = "known_items")]
-    pub dests: Vec<DestCard>,
+    #[serde(deserialize_with = "known_ports")]
+    pub dests: Arc<[DestCard]>,
     /// The routes it stores.
     #[serde(deserialize_with = "known_items")]
     pub routes: Vec<Route>,
@@ -214,6 +214,10 @@ fn known_items<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) 
     Ok(items.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect())
 }
 
+fn known_ports<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Arc<[T]>, D::Error> {
+    known_items(deserializer).map(Into::into)
+}
+
 /// A name that can be drawn: one short line, without characters that turn the text around it.
 pub(crate) fn plain_name(name: &str) -> String {
     let odd = |c: char| {
@@ -229,10 +233,10 @@ impl Card {
         for text in [&mut self.name, &mut self.synth, &mut self.version] {
             *text = plain_name(text);
         }
-        for text in self.sources.iter_mut().flat_map(|s| [&mut s.group, &mut s.name]) {
+        for text in Arc::make_mut(&mut self.sources).iter_mut().flat_map(|s| [&mut s.group, &mut s.name]) {
             *text = plain_name(text);
         }
-        for dest in &mut self.dests {
+        for dest in Arc::make_mut(&mut self.dests) {
             (dest.group, dest.name) = (plain_name(&dest.group), plain_name(&dest.name));
             dest.max_depth = crate::math::sane(dest.max_depth).clamp(1e-6, 1e6);
         }

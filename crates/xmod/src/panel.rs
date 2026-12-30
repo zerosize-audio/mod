@@ -113,14 +113,15 @@ impl Studio {
         let name = if named { name } else { free_name(&self.link.cards(), info.name) };
 
         let own = M::Source::ALL.iter().map(|s| M::source(*s).shared());
-        let sources = own.chain(builtin::INFOS.map(Some)).map(|i| i.as_ref().map(SourceCard::from)).collect();
-        let dests = M::Dest::ALL.iter().map(|d| M::dest(*d).shared().as_ref().map(DestCard::from)).collect();
+        let sources: Vec<_> = own.chain(builtin::INFOS.map(Some)).map(|i| i.as_ref().map(SourceCard::from)).collect();
+        let dests: Vec<_> = M::Dest::ALL.iter().map(|d| M::dest(*d).shared().as_ref().map(DestCard::from)).collect();
         let exchange = Arc::new(Exchange::default());
         let engine = Engine::new(Arc::clone(&exchange));
         let state = State {
             name,
             named,
             synth: *info,
+            ports: (sources.iter().flatten().cloned().collect(), dests.iter().flatten().cloned().collect()),
             sources,
             dests,
             routes,
@@ -263,6 +264,8 @@ struct State {
     /// By index. `None` is not shared.
     sources: Vec<Option<SourceCard>>,
     dests: Vec<Option<DestCard>>,
+    /// The shared ones, for every card.
+    ports: (Arc<[SourceCard]>, Arc<[DestCard]>),
     routes: Vec<Route>,
     mute_all: bool,
     card: Option<Arc<Card>>,
@@ -591,8 +594,8 @@ impl State {
             name: self.name.clone(),
             synth: self.synth.name.into(),
             version: self.synth.version.into(),
-            sources: self.sources.iter().flatten().cloned().collect(),
-            dests: self.dests.iter().flatten().cloned().collect(),
+            sources: Arc::clone(&self.ports.0),
+            dests: Arc::clone(&self.ports.1),
             routes: self.routes.clone(),
             listens: Vec::new(),
             lanes: Vec::new(),

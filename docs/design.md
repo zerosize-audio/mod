@@ -521,7 +521,7 @@ snapshot, then tracing the instruction that wrote the difference.
 - Hard rules it must repeat: never write modulation into registers or patches, never commit firmware or ROMs, follow the
   target repo's own agent instructions, and stop and ask when those forbid a hook (as Gizmo's do).
 
-The draft is written, except `firmware.md`, the CI template and the evals. Its examples and `seat.rs` are compiled and tested
+It is written, except the CI template and the evals. Its examples and `seat.rs` are compiled and tested
 with the SDK.
 
 ## 14. Risks
@@ -531,7 +531,7 @@ with the SDK.
 | Sandboxed macOS hosts block shared memory | File-backed iceoryx2 in the host's own folder; tested in a real sandbox in CI |
 | iceoryx2 is still 0.x and changes between releases | Exact version pinned; everything behind `Link`, so it can be replaced |
 | Hosts that render tracks ahead (REAPER, possibly others) | The route measures how late its data is and raises its own delay; the page shows it (section 6) |
-| VXT's hooks are addresses in Roland's OS 2.02 | Check the code there at start-up; if it differs, fall back to the five controllers ([synths.md](synths.md#vxt-pilot)) |
+| VXT's hooks are addresses in Roland's OS 2.02 | Check the code there at start-up; if it differs, leave the voices alone; output and Ext In still work ([synths.md](synths.md#vxt-pilot-done)) |
 | Envelopes and LFOs inside other original firmware are not located yet | Search for them as was done for VXT ([synths.md](synths.md#sources-still-to-find)) |
 | Feedback between synths can get loud | Clamps, limiter, MUTE ALL ROUTES; a new route starts at a quarter of the range |
 | CPU: Bluebox runs at only about 1.7× real time, per its README | Offsets only where routed; no extra oversampling |

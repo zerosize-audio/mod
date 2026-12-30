@@ -27,8 +27,8 @@ Install the skill, then ask for XMOD in the synth's repository:
 /plugin install zerosize-xmod --marketplace zerosize-audio/mod
 ```
 
-It goes from a survey of the synth to a proof that nothing changed for people who use no routes. This is a draft from the first
-integration. It does not cover synths that run original firmware with hidden signals yet.
+It goes from a survey of the synth to a proof that nothing changed for people who use no routes. It is written from
+two integrations: Heliosyn, whose voices are Rust, and VXT, whose voices exist only inside the original firmware.
 
 ## Add it to a synth by hand
 

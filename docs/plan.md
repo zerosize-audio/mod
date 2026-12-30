@@ -58,7 +58,8 @@ Done together on purpose: **every step taken in Heliosyn is written into the ski
 
 ## Step 4. VXT
 
-The hooks are found and tried in a scratch copy. This step makes them real.
+**Done on the branch `xmod` of its repository, except 4.8** and what needs other computers: Apple silicon, Windows, real hosts.
+In 4.3 another OS has no hooks into its voices; the output and Ext In still work there, and the five controllers are not used.
 
 | # | Task | Done when |
 |---|---|---|

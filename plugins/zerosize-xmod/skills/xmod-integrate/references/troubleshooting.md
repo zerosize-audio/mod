@@ -18,4 +18,9 @@
 | An old project or preset, saved without XMOD, is loaded | It says nothing about routes | Do not call `Seat::load`: the synth keeps its place and its routes |
 | A plugin scan starts threads or makes folders | `join` in the constructor | Join when the host sets up audio |
 | Routes wobble or drop out after a loop | `song` is the time of the output, not of the input | See `timing.md` |
+| Firmware: an offset works once, or only while a knob moves | The firmware computes that value only when a controller changes | Send a controller that no patch can hear, see `firmware.md` |
+| Firmware: a hook is skipped now and then, or never runs | The code was compiled without a stop there, or a second user of the emulator's stop list replaced yours | Merge the lists, and compile again after you change them |
+| Firmware: two runs differ without any route | Background compilation, or another thing that depends on the host's time | Compare in exact timing |
+| Firmware: Ext In stays silent | A voice keeps the type of oscillator that it started with | Play a new note after the patch has changed |
+| XMOD stops after the plugin has restarted its engine | The new engine looked for the patchbay before the old one had given it back | Take it later, see `firmware.md` |
 | A test for allocations fails now and then | The test counts all threads, and the test runner allocates too | Count per thread |

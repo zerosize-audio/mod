@@ -51,7 +51,9 @@ parameter somebody adds next year fails the test.
 ## 4. Hooks
 
 For each destination find the last place where the value is used, once per sample if you can. For each source, the variable
-that holds the finished signal. Read [references/native.md](references/native.md) for the patterns.
+that holds the finished signal. Read [references/native.md](references/native.md) for the patterns. If the plugin
+emulates a machine that runs original firmware, read [references/firmware.md](references/firmware.md) first: it says how to
+find signals that exist only in the machine's memory.
 
 **Check:** a table with id, file and line, unit, and range for every port, and a reason for everything else.
 
