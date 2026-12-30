@@ -353,6 +353,26 @@ impl Panel {
         serde_json::to_string(&saved).unwrap_or_default()
     }
 
+    /// Goes back to an earlier saved state of this same instance, as a host does for undo or for one of its own presets.
+    ///
+    /// Returns `false` and changes nothing if `saved` belongs to another instance. Then [join](Studio::join) again with it.
+    #[must_use = "a state of another instance needs a new `join`"]
+    pub fn restore(&self, saved: &str) -> bool {
+        let Some(Saved { format: _, id, name, mut routes }) = Saved::parse(saved).filter(|s| s.id == self.id()) else {
+            return false;
+        };
+        routes.truncate(MAX_ROUTES);
+        routes.retain(|r| r.to.instance == id);
+        {
+            let mut state = self.state();
+            state.routes = routes.into_iter().map(Route::sanitized).collect();
+            state.apply(id, Edit::Rename(name));
+            state.history.clear();
+        }
+        self.tick();
+        true
+    }
+
     /// Every running instance with its ports and routes, this one included, sorted by name.
     #[must_use]
     pub fn instances(&self) -> Vec<Arc<Card>> {

@@ -131,6 +131,25 @@ fn a_project_comes_back_as_it_was() {
 }
 
 #[test]
+fn a_running_synth_goes_back_to_its_own_earlier_state_only() {
+    let (_studio, mut slots) = studio(2);
+    slots[0].synth.control = half;
+    let bare = slots[1].panel.save();
+    slots[1].panel.connect(slots[0].port("control"), slots[1].port("control_in"), 0.5).unwrap();
+    slots[1].panel.rename(slots[1].panel.id(), "Bass");
+    let routed = slots[1].panel.save();
+    assert!(slots[1].panel.restore(&bare));
+    assert_eq!(hear(&mut slots, &mut 0.0)[1], 0.0);
+    assert_eq!((slots[1].panel.save(), slots[1].panel.can_undo()), (bare.clone(), false));
+    assert!(slots[1].panel.restore(&routed));
+    assert_eq!((hear(&mut slots, &mut 0.0)[1], &*slots[1].panel.name()), (0.25, "Bass"));
+    for other in [&*slots[0].panel.save(), "", "{}"] {
+        assert!(!slots[1].panel.restore(other));
+    }
+    assert_eq!(slots[1].panel.save(), routed);
+}
+
+#[test]
 fn a_copied_track_is_a_synth_of_its_own() {
     let (studio, mut slots) = studio(2);
     slots[0].synth.control = half;
