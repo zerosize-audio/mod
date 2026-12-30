@@ -32,6 +32,14 @@ jobs:
           # Other nonsense in every run. The test prints its seed when it fails.
           XMOD_FUZZ_SEED: ${{ github.run_id }}
           XMOD_FUZZ_SECONDS: 20
+      # What goes wrong between processes depends on how they happen to start.
+      - name: Processes, 60 times
+        run: |
+          repeat() { for i in {1..15}; do cargo test --locked -q -p zerosize-xmod-link --test processes || return; done; }
+          for i in {1..4}; do repeat & jobs+=($!); done
+          for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+          exit ${failed:-0}
+        shell: bash
       - name: macOS App Sandbox
         if: runner.os == 'macOS'
         run: |

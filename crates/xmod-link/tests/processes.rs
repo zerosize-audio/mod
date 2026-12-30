@@ -19,6 +19,13 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join("xmod test").join(RouteId::random().to_string())
 }
 
+/// How many synths have memory in the folder, dead ones too.
+fn nodes(folder: &Path) -> usize {
+    let layouts = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path().join("nodes"));
+    let files = layouts.filter_map(|nodes| std::fs::read_dir(nodes).ok()).flatten();
+    files.filter(|file| file.as_ref().is_ok_and(|f| f.path().extension().is_some_and(|x| x == "node_monitor"))).count()
+}
+
 /// Two instances of one plugin, in the folder that real plugins use.
 const DEFAULT: &str = "default";
 
@@ -210,6 +217,13 @@ fn a_crash_frees_the_id_and_the_project_reconnects() {
     assert_eq!(again.ask("id"), id);
     again.ask("send half");
     b.expect("heard", "0.25");
+
+    // What the two dead ones left behind goes too.
+    let started = Instant::now();
+    while nodes(&folder) != 2 {
+        assert!(started.elapsed().as_secs() < 20, "{} instead of 2", nodes(&folder));
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Plugins of one user meet without being told where, whatever letters the user's name has. Other users are not there.
