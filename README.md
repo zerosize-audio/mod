@@ -23,7 +23,7 @@ cargo run -p zerosize-xmod-link --example studio
 
 Install the skill, then ask for XMOD in the synth's repository:
 
-```
+```text
 /plugin install zerosize-xmod --marketplace zerosize-audio/mod
 ```
 

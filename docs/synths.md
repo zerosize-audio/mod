@@ -33,36 +33,36 @@ Where each synth's pitch, cutoff and so on are. "–" means it has none.
 
 Main output and MIDI gate, key and velocity can be published by every synth, so they are not repeated below.
 
-## Heliosyn (pilot)
+## Heliosyn (pilot, done)
 
-**Hook.** `Voice::eval_routing` † (`heliosyn-core/src/voice.rs:891`) returns `dest_mod: [f64; 8]`, the sum of the
-SunSyn's own four routings, once per sample per voice. The SDK adds its offsets to that array. This is the best
-fit in the family.
+**Status.** On the branch `xmod` of its repository, not released. 13 sources and 39 destinations are shared. Conformance passes,
+and without routes 40 random patches give the same output to the last bit as before.
 
-| Destination | Slot | Unit | Rate |
-|---|---|---|---|
-| VCO 1, VCO 2 pitch | 0, 1 | Octaves (3 per unit) | Audio |
-| VCO 1, VCO 2 pulse width | 2, 3 | Normalized | Audio |
-| Cutoff | 4 | Octaves | Audio |
-| Resonance | 5 | Normalized | Audio |
-| Filter audio input | 6 | Sample | Audio |
-| VCA | 7 | Gain | Audio |
+**Hook.** The engine crate does not know the SDK. It has a trait, `Patchbay` (`heliosyn-core/src/patchbay.rs`), that is asked for
+offsets before each sample and told what the voices did after it. The plugin implements it with `ModBlock`.
 
-| Source | From | Scope |
+| Destinations | Where they are added | Rate |
 |---|---|---|
-| LFO 1, 2 | `bus.lfo.voice_outputs` | Voice |
-| Envelope 1, 2 | `last_env1`, `last_env2` | Voice |
-| VCO 1, 2 | `raw_out`, `raw_pulse` | Voice |
-| RCO 1, 2 | `dac_out`, 35.4 kHz | Voice |
+| Pitch of VCO 1, 2 | With the SunSyn's own FM, before the exponential | Audio |
+| Cutoff | In octaves, before the filter's exponential | Audio |
+| Audio into the filter, VCA gain | At the filter's input, and before the VCA's clamp | Audio |
+| 19 voltages: levels, pulse widths, resonance, poles, amounts | After the CV smoothing | Audio |
+| 8 envelope times and levels | The envelope's coefficients, for one step | Audio |
+| LFO speed, LFO delay | The LFO's step; the delay when a key triggers it | Audio, note |
+| Ext In | The routing source that the hardware has for it. It was fixed at 0 | Audio |
+| Pan, volume | Index of the pan table; output gain | Audio |
 
-**Bonus.** The hardware's **Ext In** routing source exists but is fixed at `0.0` † ("the plugin has no audio input").
-Feeding it from a route gives the original panel a real external modulator, as on the hardware.
+| Sources | Voices |
+|---|---|
+| LFO 1, 2, envelope 1, 2, key voltage 1, 2 | The voice that was triggered last. The OS assigns voices, so this counts envelope triggers |
+| Saw and pulse of VCO 1, 2, RCO 1, 2, noise | All that sound, added up |
 
-**Watch for**
-- Routing is skipped when all four panel routings are off. External routes must also open that gate.
-- Idle voices return early, so an external VCA route cannot open a silent voice. Keep that in v1.
-- Pitch FM is exponential. Thru-zero FM would need a new input at `SpmpVco::step_host`.
-- The wavetable oscillators' pitch and position belong to the TMS320C25 firmware. No hook found.
+**Not shared, with the reasons in `xmod/ports.rs`:** switches; what the OS works out itself (morph, glide, tuning, pan LFO), since
+every voltage that it moves is a port; the wavetable oscillators' wave and pitch, which exist only inside firmware; and the
+saturator, which runs behind the synth on the host's thread.
+
+**Known limits.** A silent voice rests, so a route to the VCA cannot open it. FM is exponential. Nothing was tried with the real
+OS or in a real host: the tests work the voice cards directly.
 
 ## VXT (pilot)
 
