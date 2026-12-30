@@ -3,7 +3,7 @@
 mod common;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
 };
 
 use common::*;
@@ -538,4 +538,81 @@ fn a_panic_in_the_link_does_not_end_the_background_work() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_ne!(panel.save(), "");
+}
+
+/// Panics once, when the counter comes down to 1.
+struct OneBug(Loopback, Arc<AtomicUsize>);
+
+impl OneBug {
+    fn call(&self) -> &Loopback {
+        let left = self.1.load(Relaxed);
+        self.1.store(left.saturating_sub(1), Relaxed);
+        assert!(left != 1, "on purpose");
+        &self.0
+    }
+}
+
+impl Link for OneBug {
+    fn claim(&self, id: InstanceId) -> Result<(), ClaimError> {
+        self.0.claim(id)
+    }
+    fn leave(&self, id: InstanceId) {
+        self.0.leave(id);
+    }
+    fn publish(&self, card: Arc<Card>) {
+        self.call().publish(card);
+    }
+    fn cards(&self) -> Vec<Arc<Card>> {
+        self.call().cards()
+    }
+    fn post(&self, from: InstanceId, to: InstanceId, edit: Edit) {
+        self.0.post(from, to, edit);
+    }
+    fn inbox(&self, id: InstanceId) -> Vec<Edit> {
+        self.call().inbox(id)
+    }
+    fn publish_status(&self, id: InstanceId, status: &[RouteStatus]) {
+        self.call().publish_status(id, status);
+    }
+    fn status(&self) -> Vec<RouteStatus> {
+        self.0.status()
+    }
+    fn create_lane(&self, id: InstanceId, serial: u64, rate: Rate) -> Result<Box<dyn LaneWriter>, LinkError> {
+        self.call().create_lane(id, serial, rate)
+    }
+    fn open_lane(&self, id: InstanceId, serial: u64) -> Option<Box<dyn LaneReader>> {
+        self.call().open_lane(id, serial)
+    }
+}
+
+/// One route goes and one comes while the link panics, and in the end each synth hears what it should.
+#[test]
+fn no_panic_in_the_link_leaves_a_route_silent() {
+    let quietly = |panel: &Panel| drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| panel.tick())));
+    for bug in 1.. {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let studio = Studio::manual(OneBug(Loopback::default(), Arc::clone(&calls)));
+        let mut slots: Vec<Slot> = (0..3).map(|_| Slot::new(&studio, FORMAT)).collect();
+        for slot in &mut slots {
+            slot.synth.control = half;
+        }
+        let mut song = 0.0;
+        let old = slots[1].panel.connect(slots[0].port("control"), slots[1].port("control_in"), 0.5).unwrap();
+        assert_eq!(hear(&mut slots, &mut song), [0.0, 0.25, 0.0]);
+        slots[1].panel.remove(old);
+        slots[2].panel.connect(slots[0].port("control"), slots[2].port("control_in"), 0.5).unwrap();
+        slots[0].panel.connect(slots[1].port("control"), slots[0].port("control_in"), -0.5).unwrap();
+        calls.store(bug, Relaxed);
+        for _ in 0..4 {
+            for slot in &slots {
+                quietly(&slot.panel);
+            }
+        }
+        let is_last = calls.swap(0, Relaxed) > 0;
+        assert_eq!(hear(&mut slots, &mut song), [-0.25, 0.0, 0.25], "a panic in call {bug}");
+        if is_last {
+            assert!(bug > 20, "only {bug} calls");
+            break;
+        }
+    }
 }

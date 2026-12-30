@@ -134,6 +134,7 @@ impl Studio {
             waiting: Vec::new(),
             status: Vec::new(),
             history: Vec::new(),
+            whole: true,
         };
         let (link, problem) = (Arc::clone(&self.link), self.problem.clone());
         let inner =
@@ -279,6 +280,8 @@ struct State {
     /// What the others were told.
     status: Vec<RouteStatus>,
     history: Vec<Done>,
+    /// No tick has stopped half way.
+    whole: bool,
 }
 
 struct Inner {
@@ -306,7 +309,11 @@ impl Inner {
         for edit in self.link.inbox(self.id) {
             state.apply(self.id, edit);
         }
+        if !std::mem::replace(&mut state.whole, false) {
+            state.rewire();
+        }
         state.update(self);
+        state.whole = true;
     }
 }
 
@@ -581,6 +588,15 @@ impl State {
         let wired = wired.map(|(w, i)| status(w.route, w.source, w.dest, i.meter.get()));
         let waiting = self.waiting.iter().map(|w| status(w.0, w.1, w.2, (w.3, 0, 0.0)));
         wired.chain(waiting).collect()
+    }
+
+    /// After a panic in the link nobody knows which lanes the engine has got. Without this, the others stay silent.
+    fn rewire(&mut self) {
+        self.inputs.clear();
+        self.outputs.clear();
+        // Like no other, so that there will be a new plan.
+        self.signature = vec![(u64::MAX, None)];
+        self.card = None;
     }
 
     fn key(&mut self) -> u64 {
