@@ -35,7 +35,8 @@ new branch.
 ## 2. Baseline
 
 Keep an untouched clone of the plugin. Write a small program that renders at least 20 seeded random patches with notes, and
-prints a hash of all output bits. Run it twice in the clone. See "A baseline" in [references/native.md](references/native.md).
+prints a hash of all output bits. Count the patches that can be heard: random ones are often silent. Run it twice in the clone.
+Give the clone its own `CARGO_TARGET_DIR`: with a shared one you may compare a program with itself. See "A baseline" in [references/native.md](references/native.md).
 
 **Check:** both runs print the same hash, and most patches make sound. If two runs differ, find the source of chance
 (an unseeded generator, uninitialised state, time) first: nothing can be proven without this.

@@ -84,8 +84,8 @@ the skill is corrected first, then the synth.
 | 1 | digicore | Audio-thread engine, odd rate, no envelopes or LFOs | Small audio-rate inputs |
 | 2 | K5000RS | Partly firmware, per-block registers | Find the envelopes in the FR30 firmware |
 | 3 | Bluebox | Tight CPU, analog volts | Find LFOs and envelopes in DSP memory; measure volt scales |
-| Started | eight-rs | A C++ engine behind an interface, and 800 ports | A patch for FSVR, applied by the build |
-| Started | Gizmo | A repo whose own rules forbid the obvious hook | Find LFOs and envelopes in firmware memory |
+| Started | eight-rs | A C++ engine behind an interface, and 800 ports | A patch for FSVR, applied by the build. Done on its branch `xmod` |
+| Started | Gizmo | A repo whose own rules forbid the obvious hook | Done on its branch `xmod` |
 
 **Each is done when** conformance passes, unrouted output is bit-identical, and the synth's page in synths.md matches the code.
 

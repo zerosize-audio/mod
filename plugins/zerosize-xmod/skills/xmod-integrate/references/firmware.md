@@ -5,7 +5,8 @@ found in the V-Synth XT's OS for VXT; [`examples/firmware`](https://github.com/z
 shows the finished pattern on a small machine.
 
 **Ask first.** Some repositories forbid hooks into the firmware. Never commit the firmware, dumps of its memory, or snapshots.
-Addresses and the values expected there are enough.
+Addresses are enough, with a checksum of what must be there to recognise the version: a list of instructions is a piece of the
+firmware too.
 
 ## Three ways in, best first
 
@@ -17,6 +18,9 @@ Addresses and the values expected there are enough.
 
 The second way gives you a list of destinations that the makers meant to be moved. **Take all of it as ports,** then make those fast
 that have a place in the render loop.
+
+**A repository that forbids changes to the firmware or its memory** rules out the first two ways. Add the offset inside the
+emulated chip instead, after it has read its register, and share nothing that only the firmware can compute.
 
 A chip that the plugin emulates in Rust, behind the firmware, is easier than all of these: see [native.md](native.md).
 
@@ -65,7 +69,8 @@ assert!((rate(&memory, 1) - 0.05).abs() < 0.006);
 - Each hit appears once per sounding voice. The distance between them is the size of a voice, and the same offset in each voice
   is the proof. Find the list of the voices that sound, too: a linked list or a state byte. **Read the key there as well.**
 - LFOs and envelopes need no stop in the code. Read them between blocks. State their step as `glide_ms`.
-- **A part that is switched off keeps its last values.** Publish zero for it.
+- **A part that is switched off keeps its last values.** Publish zero for it. The same goes for an LFO or an envelope that
+  nothing in the patch listens to: firmware may not run it at all. Look for the bits that say so, and tell the user in the docs.
 - An oscillator's audio is usually in a buffer that all voices share, so it must be read at the exit of the routine that fills it.
 
 ## Find the destinations

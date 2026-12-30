@@ -1,6 +1,6 @@
 # zerosize-xmod: overall design
 
-Status: design complete, 2026-12-29, except one decision about Gizmo (section 15). Per-synth detail is in
+Status: design complete, 2026-12-29. Per-synth detail is in
 [synths.md](synths.md), the work in [plan.md](plan.md).
 
 ## 1. Summary
@@ -463,7 +463,7 @@ ring yet, though the public `paint_ring` can draw one.
    firmware has looked. Firmware rewrites registers, and saved patches must not pick up modulation.
 3. **Only `ModBlock` in the render path:** no allocation, locks or system calls.
 4. **Emulation stays pure.** Gizmo's AGENTS.md forbids bypassing the firmware. Modulation there is an extra
-   input to the chip, like a wire soldered to a pin. That exception needs your approval in its AGENTS.md.
+   input to the chip, like a wire soldered to a pin. That exception stands in its AGENTS.md on the branch `xmod`.
 5. **Everything is declared:** every source and every destination, or a written reason why not (section 5).
 6. **One unique id per instance** (section 9).
 7. **The XMOD page uses the synth's active skin.** No fixed colours; checked with a snapshot in each skin.
@@ -551,9 +551,8 @@ Settled here so that work can start. Say so if you want any of them otherwise.
 | Own shared-memory code or a crate? | iceoryx2, with file-backed parts | Maintained, tested, and works inside a sandbox |
 | Is third-party use in scope? | The trait, link and skill allow it; support starts after the seven synths | The layout must be stable first |
 
-**Still yours to decide: Gizmo's Iron Rule.** Its AGENTS.md forbids bypassing the firmware. The proposal is one exception:
-modulation may be added as an extra input to the emulated chip, while firmware and registers stay untouched. Until you approve
-it, Gizmo publishes sources and accepts modulation only through its existing audio input.
+**Yours to approve by merging: the exception to Gizmo's Iron Rule.** Its AGENTS.md forbids bypassing the firmware. The first
+commit of its branch `xmod` allows modulation as an extra input of the emulated chip, while firmware and registers stay untouched.
 
 **No host matrix.** We cannot test every host, so nothing may depend on knowing one. The link is tested per operating system
 in CI, and each instance checks at run time what it can do and shows it on the page.

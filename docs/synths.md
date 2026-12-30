@@ -11,7 +11,7 @@ twice. File names and lines refer to the commits in the last section and will dr
 |---|---|---|---|---|---|---|
 | Heliosyn | Worker | 44.1 kHz | ~1600 fr | 8 per voice, audio rate | Small | Pilot |
 | VXT | Worker | 44.1 kHz | 1024 fr | 17 in the voice loop, 1378 Hz with ramps; the other matrix destinations at 90 Hz | Done | Pilot |
-| Gizmo | Worker | 44.1 kHz | ≥512 fr | Chip registers per voice | Medium | After the Iron Rule decision |
+| Gizmo | Worker | 44.1 kHz | ≥512 fr | Chip registers per voice | Done | 5 |
 | Bluebox | Worker | 48 kHz, analog 96–768 kHz | ~1600 fr | 8 control voltages per voice | Medium | 5 |
 | digicore | Audio thread | 121 kHz | ~32 fr | Speed, filter, volume | Medium | 3 |
 | eight-rs | Audio thread | 48 kHz | Not reported | 8 controllers, 7-bit | A patch for FSVR, done | 6 |
@@ -127,26 +127,28 @@ silicon, Windows, real hosts.
 
 ## Gizmo
 
-**Hook.** `Otto48::sample` † (`gizmo-core/src/otto48.rs:515`) runs once per sample over 48 voices, so everything here can
-be audio rate. The fields are private; the hook goes inside the crate.
+Done on the branch `xmod` of its repository, for OS 1.10. All destinations are audio rate.
 
-| Destination | Point | Unit |
+| Destination, for each of the 8 oscillators and for all | Point in the emulated chips | Unit |
 |---|---|---|
-| Pitch, FM | `v.acc + v.step` † | Semitones, LinearFm |
-| Cutoff | K1, K2 filter levels | Octaves |
-| Resonance | `damp`, `res_gain` (resonant modes only) | Normalized |
-| Volume, pan | LVOL, RVOL | Gain |
-| External audio | `esp.ser_in[0]`, already fed by the plugin's audio input | Sample |
+| Pitch | The address step, for one sample | Semitones |
+| Wave position (Transwaves) | The address read from the wave ROM, by whole frames | Normalized |
+| Cutoff 1, cutoff 2 | K1, K2 as the filter uses them | Octaves |
+| Resonance (resonant modes only) | `damp`, `res_gain` | Normalized |
+| Level, pan | LVOL, RVOL | Factor, normalized |
 
-**Sources.** Each voice after its filter, 16 stereo buses, and the K1, K2 and volume ramps, all at 44.1 kHz. LFOs and
-envelopes live in firmware memory at addresses nobody has mapped.
+Audio goes into five effect inputs and the line input too.
 
-**Watch for**
-- `quiet_periods()` † predicts when voices loop so that the CPU can be batched. It assumes a constant step; pitch
-  modulation must shorten that prediction or interrupts arrive late.
-- Transwave position is moved by firmware. Tier 0 only.
-- The project's "Iron Rule" needs an approved exception (design.md, section 12).
-- Headroom is a median 12.4× real time in its docs. The SIMD path must keep an unrouted version.
+**Sources.** The output of each oscillator; its LFO, three envelopes and two noises, from the voice records in the firmware's
+memory; and all controllers.
+
+**Good to know**
+- **AGENTS.md forbids bypassing the firmware.** The branch adds one exception, in a commit of its own: XMOD is an extra input of
+  the chip, and writes no memory and no register. Merging the branch approves it.
+- So envelope times, LFO rates, modulation amounts and the effect mix are not shared.
+- `quiet_periods()` predicts when voices loop. With a raised pitch it counts with the highest value of the block.
+- With another OS only the effect inputs and the line input work.
+- 48 voices with every kind of socket in use cost about 75 % more time. Without routes there is no measurable cost.
 
 ## Bluebox
 
@@ -259,15 +261,13 @@ Every synth must publish its oscillators, envelopes and LFOs. These are not reac
 
 | Synth | Missing | Where they are |
 |---|---|---|
-| Gizmo | LFOs, envelopes other than the K1, K2 and volume ramps | Firmware memory |
 | Bluebox | Separate LFOs and envelopes (today only mixed into the control voltages) | DSP memory |
 | K5000RS | Envelopes themselves (today only their effect on registers) | FR30 firmware |
 | Heliosyn | Wavetable position | TMS320C25 firmware |
-| eight-rs | All of them, until FSVR has taps | Already computed in FSVR |
 
 digicore has no envelopes or LFOs; it publishes its level, slice, trigger and beat instead.
 
-**VXT was on this list and is now complete.** What worked there is in the skill's
+**VXT, Gizmo and eight-rs were on this list and are now complete.** What worked in the first two is in the skill's
 [firmware.md](../plugins/zerosize-xmod/skills/xmod-integrate/references/firmware.md).
 
 ## The DSP libraries
