@@ -17,7 +17,8 @@ shows it, so an untested host degrades visibly instead of failing silently.
 ## Step 0. Link test: done
 
 iceoryx2 with file-backed lanes was tested between separate processes on macOS, Windows and Linux, and inside a macOS App
-Sandbox ([design.md, section 7](design.md#7-shared-memory)). The spike stays in CI until step 2 replaces it.
+Sandbox ([design.md, section 7](design.md#7-shared-memory)). The spike stays in CI because
+it holds the only sandbox test.
 
 ## Step 1. Core: `zerosize-xmod`: done
 
@@ -31,7 +32,7 @@ Sandbox ([design.md, section 7](design.md#7-shared-memory)). The spike stays in 
 | 1.6 | **Conformance tests**, one function every plugin calls | Each deliberately broken toy synth is caught: silent source, dead destination, changed id, unlisted parameter, output changed when unrouted |
 | 1.7 | Two example instruments without a plugin framework: a native one, and one with fake "firmware" that hides its values in memory | Both pass 1.6. They are also the skill's test subjects |
 
-## Step 2. Link and page: `zerosize-xmod-link`, `zerosize-xmod-ui`
+## Step 2. Link and page: `zerosize-xmod-link`, `zerosize-xmod-ui`: done
 
 | # | Task | Done when |
 |---|---|---|
@@ -106,7 +107,7 @@ a plugin that does not use `zerosize-ui`.
 | Repo | What | When |
 |---|---|---|
 | `mod` | Crates, skill, examples, docs | Steps 1, 2 and 3.3 onwards |
-| `ui` | Modulation ring on `Knob`; anything the grid needs | Step 2.7 |
+| `ui` | Modulation ring on `Knob`. The page needed no change to the kit | Step 3 |
 | Each synth's repo | Its `Modulate`, hooks, XMOD tab | Steps 3, 4 and 6; one branch per synth |
 | FSVR fork | Offset inputs and taps | Step 6 |
 

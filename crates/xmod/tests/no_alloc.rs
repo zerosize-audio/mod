@@ -75,7 +75,7 @@ fn rendering_does_not_touch_the_heap() {
             let n = 1 + random.below(1500) as usize;
             let out = [&mut left[..n], &mut right[..n]];
             COUNT.with(|c| c.set(Some(0)));
-            slot.engine.render(&mut slot.synth, Clock { song, playing: true }, &notes, [0.5; 4], out);
+            slot.engine.render(&mut slot.synth, Clock { song, playing: true, tempo: 120.0 }, &notes, [0.5; 4], out);
             assert_eq!(COUNT.with(Cell::take), Some(0));
             live += usize::from(slot.synth.pitch.is_some());
         }

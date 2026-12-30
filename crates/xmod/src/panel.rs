@@ -14,8 +14,8 @@ use std::{
 };
 
 use crate::{
-    Card, Curve, DestCard, Edit, Engine, From, InstanceId, Modulate, Ports, Rate, Route, RouteId, SourceCard, To,
-    builtin,
+    Card, Curve, DestCard, Edit, Engine, From, InstanceId, Modulate, Ports, Rate, Route, RouteId, SourceCard, Spread,
+    To, builtin,
     input::Line,
     link::{ClaimError, Link, LinkError, Outdated},
     loopback::Loopback,
@@ -228,7 +228,7 @@ struct Setting {
     curve: Curve,
     bipolar: bool,
     control: bool,
-    extra_ms: f32,
+    spread: Spread,
 }
 
 /// Where a handle is: in a plan that was sent, or already in the engine.
@@ -505,6 +505,13 @@ impl Panel {
         all
     }
 
+    /// Beats per minute, and whether the song plays. `None` before the first block.
+    #[must_use]
+    pub fn clock(&self) -> Option<(f32, bool)> {
+        let tempo = f32::from_bits(self.inner().exchange.clock.load(Relaxed));
+        (tempo != 0.0).then_some((tempo.abs(), tempo > 0.0))
+    }
+
     /// Synths that are running but cannot take part, because one of the two needs an update.
     #[must_use]
     pub fn outdated(&self) -> Vec<Outdated> {
@@ -634,13 +641,13 @@ impl State {
                 To::Port { .. } => continue,
             };
             let mut amount = 1.0;
-            let mut extra_ms = 0.0;
+            let mut spread = Spread::default();
             if let (From::Port { instance, .. }, To::All(role)) = (&route.from, &route.to) {
                 let takes_part = |c: &&Arc<Card>| {
                     (c.id != *instance || route.include_self) && c.dests.iter().any(|d| d.role == Some(*role))
                 };
                 let Some(rank) = cards.iter().filter(takes_part).position(|c| c.id == me) else { continue };
-                extra_ms = rank as f32 * route.spread_ms;
+                spread = route.spread.times(rank);
                 amount = match self.amounts.get(&route.id) {
                     Some(amount) => *amount,
                     None if route.new_synths_join && self.amounts.len() < MAX_AMOUNTS => {
@@ -672,7 +679,7 @@ impl State {
                         curve: route.curve,
                         bipolar: source.bipolar,
                         control: source.rate == Rate::Control,
-                        extra_ms,
+                        spread,
                     };
                     let lane = synth.lanes.iter().find(|(port, _)| *port == source.id);
                     let wire = Wire {
@@ -808,7 +815,7 @@ impl State {
             if wired.place == Place::New {
                 wired.place = Place::Sent;
             }
-            let Setting { gain, curve, bipolar, control, extra_ms } = wired.setting;
+            let Setting { gain, curve, bipolar, control, spread } = wired.setting;
             let meter = Arc::clone(&wired.meter);
             plan.inputs.push(Input {
                 key: wired.key,
@@ -817,7 +824,7 @@ impl State {
                 curve,
                 bipolar,
                 control,
-                extra_ms,
+                spread,
                 meter,
                 line,
             });

@@ -35,7 +35,7 @@ fn studio_run(seed: Option<u64>, loop_at: Option<f64>) -> Vec<Vec<[f32; 2]>> {
             while at < cycle {
                 // Plugins also cut their blocks, for notes and automation.
                 let n = if seed.is_some() { (1 + random.below(200) as usize).min(cycle - at) } else { cycle };
-                slot.render(n, Clock { song: song + at as f64, playing: true });
+                slot.render(n, Clock { song: song + at as f64, playing: true, tempo: 120.0 });
                 at += n;
             }
         }
@@ -106,7 +106,7 @@ fn a_source_that_comes_too_late_raises_the_delay_once() {
     let mut song = 0.0;
     play(&mut slots, &mut song, 30);
     // From now on the source's host is two blocks behind.
-    let clock = |song| Clock { song, playing: true };
+    let clock = |song| Clock { song, playing: true, tempo: 120.0 };
     slots[1].render(512, clock(song));
     slots[1].render(512, clock(song + 512.0));
     for i in 0..60 {
@@ -128,7 +128,7 @@ fn a_source_that_stops_fades_and_comes_back() {
     let mut song = 0.0;
     play(&mut slots, &mut song, 40);
     for _ in 0..40 {
-        slots[1].render(512, Clock { song, playing: true });
+        slots[1].render(512, Clock { song, playing: true, tempo: 120.0 });
         song += 512.0;
     }
     let held = &slots[1].out[60 * 512..];
@@ -150,7 +150,7 @@ fn a_song_that_starts_puts_streams_in_place() {
     // Stopped, and the receiver is asked first.
     for _ in 0..20 {
         settle(&slots);
-        let clock = Clock { song: 0.0, playing: false };
+        let clock = Clock { song: 0.0, playing: false, tempo: 120.0 };
         slots[1].render(512, clock);
         slots[0].render(512, clock);
     }
@@ -183,7 +183,10 @@ fn engines_may_run_at_any_rate() {
                     // Like a plugin that renders only as many frames as this host block needs.
                     let end = (block as f64 * 512.0 * rate / 48_000.0) as u64;
                     let song = rendered[i] as f64 * 48_000.0 / rate;
-                    slots[i].render((end - rendered[i]) as usize, Clock { song: song.round(), playing: true });
+                    slots[i].render(
+                        (end - rendered[i]) as usize,
+                        Clock { song: song.round(), playing: true, tempo: 120.0 },
+                    );
                     rendered[i] = end;
                 }
                 // The delay is right from the start: nothing comes late, ever.

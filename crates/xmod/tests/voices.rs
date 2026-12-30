@@ -86,7 +86,13 @@ impl Test {
         for _ in 0..40 {
             for (engine, synth) in self.engines.iter_mut().zip(&mut self.synths) {
                 let (mut l, mut r) = ([0.0; 64], [0.0; 64]);
-                engine.render(synth, Clock { song: self.song, playing: true }, notes, macros, [&mut l, &mut r]);
+                engine.render(
+                    synth,
+                    Clock { song: self.song, playing: true, tempo: 120.0 },
+                    notes,
+                    macros,
+                    [&mut l, &mut r],
+                );
                 notes = &[];
             }
             self.song += 64.0;

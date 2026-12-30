@@ -68,7 +68,7 @@ fn audio_arrives_exactly_and_without_allocations() {
     for block in 0..600 {
         for slot in &mut slots {
             COUNT.with(|c| c.set(Some(0)));
-            let clock = Clock { song: f64::from(block) * 512.0, playing: true };
+            let clock = Clock { song: f64::from(block) * 512.0, playing: true, tempo: 120.0 };
             slot.engine.render(&mut slot.synth, clock, &[], [0.0; 4], [&mut left, &mut right]);
             assert_eq!(COUNT.with(Cell::take), Some(0));
             for (i, y) in left.iter().enumerate().filter(|_| block > 30) {
@@ -112,7 +112,7 @@ fn a_folder_that_does_not_work_only_costs_the_connection() {
     let mut slot = Slot::new(&zerosize_xmod_link::studio_in(&file), FORMAT);
     let problem = slot.panel.problem().unwrap().to_owned();
     assert!(problem.contains(file.to_str().unwrap()), "{problem}");
-    slot.render(512, Clock { song: 0.0, playing: true });
+    slot.render(512, Clock { song: 0.0, playing: true, tempo: 120.0 });
     assert_eq!(slot.out.len(), 512);
 }
 

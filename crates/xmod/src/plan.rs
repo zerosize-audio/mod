@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
 };
 
-use crate::{Curve, input::Line, output::Publisher};
+use crate::{Curve, Spread, input::Line, output::Publisher};
 
 /// How a route is doing.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -61,7 +61,7 @@ pub(crate) struct Input {
     pub(crate) curve: Curve,
     pub(crate) bipolar: bool,
     pub(crate) control: bool,
-    pub(crate) extra_ms: f32,
+    pub(crate) spread: Spread,
     pub(crate) meter: Arc<Meter>,
     /// `None` if the engine already has it, from the plan before.
     pub(crate) line: Option<Line>,
@@ -112,6 +112,8 @@ pub(crate) struct Exchange {
     slot: Mutex<Slot>,
     /// Frames the engine has rendered.
     pub(crate) frames: AtomicU64,
+    /// The host's tempo, negative while the song stands.
+    pub(crate) clock: AtomicU32,
 }
 
 impl Exchange {

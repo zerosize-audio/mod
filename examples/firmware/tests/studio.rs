@@ -8,7 +8,7 @@ const FORMAT: Format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host
 
 fn render<M: Modulate>(engine: &mut Engine<M>, synth: &mut M, song: f64, out: &mut Vec<f32>) {
     let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
-    engine.render(synth, Clock { song, playing: true }, &[], [0.0; 4], [&mut l, &mut r]);
+    engine.render(synth, Clock { song, playing: true, tempo: 120.0 }, &[], [0.0; 4], [&mut l, &mut r]);
     out.extend(l);
 }
 

@@ -5,6 +5,7 @@
 //! position is used once, to find that constant.
 
 use crate::{
+    Spread,
     link::{CHUNK, CONTROL_STEP, Chunk, Head, LaneReader},
     math::{Glide, Sinc, sane_sample},
     plan::RouteState,
@@ -22,6 +23,7 @@ pub(crate) struct Now<'a> {
     pub(crate) stream: f64,
     pub(crate) song: f64,
     pub(crate) playing: bool,
+    pub(crate) tempo: f64,
     /// The host's sample rate.
     pub(crate) rate: f64,
     /// Host frames per engine frame.
@@ -86,7 +88,7 @@ impl Line {
         &mut self,
         now: &Now<'_>,
         control: bool,
-        extra_ms: f32,
+        spread: Spread,
         window: &mut [f32],
         out: &mut [f32],
     ) -> RouteState {
@@ -109,7 +111,7 @@ impl Line {
         let offset = self.align(&head, now, control, host_frames);
 
         let reach = if control { 1e6 } else { MAX_DELAY as f64 };
-        let extra = (f64::from(extra_ms) * 0.001 * now.rate).min(reach).round();
+        let extra = (spread.seconds(now.tempo) * now.rate).min(reach).round();
         let start = now.stream + offset as f64 - self.delay as f64 - extra;
         let step = if control { CONTROL_STEP as f64 } else { 1.0 };
         let (start, ratio) = (start / step, now.ratio / step);

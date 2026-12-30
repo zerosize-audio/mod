@@ -40,11 +40,11 @@ between computers.
 
 ## 3. The XMOD page
 
-![XMOD page, opened in VXT](xmod.png)
+![XMOD page of VXT 1, drawn by the SDK](xmod.png)
 
-*Mockup with invented routes, in the `zerosize-ui` style.* All seven synths already use that kit, and its canvas is
-1280 × 960 by default, so the page is written once and each synth adds a tab. (The
-tab bars drawn here are simplified. Gizmo already has 13 pages, so its bar needs a second look.)
+*Drawn by `zerosize-xmod-ui` with six invented synths; the frame around it and its tabs are part of the test.* All seven synths already use that kit, and its canvas is
+1280 × 960 by default, so the page is written once and each synth adds a tab. (Gizmo
+already has 13 pages, so its tab bar needs a second look.)
 
 **The grid** has a row for each synth as a source and a column for each as a destination. A cell shows the routes
 between that pair, with a live level. The diagonal is a synth modulating itself. More than six synths scroll.
@@ -54,14 +54,15 @@ between that pair, with a live level. The diagonal is a synth modulating itself.
 | **From one synth** | An ordinary route | One source moves every synth |
 | **From ALL** | The sum of every other synth moves one | Not offered |
 
-**Below the grid** are the routes in the selected cell: source, destination, depth, curve, mute. A route to ALL also
+**Below the grid** are the routes in the selected cell: source, destination, depth, spread, curve, invert, state, mute. A
+double click on a name in the grid renames that synth. A route to ALL also
 has one amount per synth, which may be negative or off.
 
 **It wears the synth's own theme.** The page takes every colour from the skin the synth installed
 (`zerosize_ui::Skin::current`) and defines none of its own, so it follows a skin change too. Other synths are told apart
-by name, never by colour. Here is the same page in Bluebox:
+by name, never by colour. Here is the same page in the Blueprint skin:
 
-![The same XMOD page in Bluebox, Blueprint skin](xmod-blueprint.png)
+![The same XMOD page in the Blueprint skin](xmod-blueprint.png)
 
 **It is the same page everywhere.** An edit made in VXT appears in Heliosyn's page, and works for a route between
 Gizmo and Bluebox.
@@ -195,7 +196,7 @@ let (mut engine, panel) = studio.join::<MySynth>(&info, saved_state);
 
 // Engine: moves to whichever thread renders, audio or worker. Never waits, never allocates after `prepare`.
 engine.prepare(Format { host_rate, engine_rate, host_buffer, engine_buffer });
-engine.render(&mut synth, Clock { song, playing }, &notes, macros, [left, right]);
+engine.render(&mut synth, Clock { song, playing, tempo }, &notes, macros, [left, right]);
 
 // Panel: stays with the plugin and its editor. Edits routes, draws the page, saves.
 panel.connect(From::Port { instance: vxt, port: "lfo1".into() }, To::All(DestRole::Cutoff), 1.5)?;
@@ -360,7 +361,8 @@ uses its **file-backed** ones: every lane is an ordinary memory-mapped file in o
 cannot write files there could not save presets either.
 
 **The folder** is the per-user data folder, as the process sees it. macOS gives a sandboxed host its own copy of that
-folder without the plugin doing anything. So there are no cases to tell apart and no host list to maintain:
+folder without the plugin doing anything. iceoryx2 accepts only plain ASCII paths of limited length. If the user's
+folder has another kind of name, a shared system folder is used, with a subfolder per user. So there are no cases to tell apart and no host list to maintain:
 
 | Situation | Result |
 |---|---|
@@ -408,7 +410,8 @@ plugins into helper processes with a separate sandbox each. Those synths would n
 **Different versions together.** Synths are released separately, so two of them will often carry different SDK versions:
 
 - The folder name contains the layout version, so synths that cannot understand each other never open each other's lanes.
-- Each instance also leaves a small file whose format never changes: id, name, layout version. With it, the page lists such a
+- Each instance also leaves a small file whose format never changes: name, synth, version, and in its file name the id and
+  layout version. Its lock is held while the synth runs, so a crash frees the id. With it, the page lists such a
   synth as **NEEDS UPDATE** instead of hiding it.
 - Additions keep the layout version. Readers skip port roles, units and fields they do not know. Breaking changes wait for a
   major release, and all seven synths are rebuilt for it.
@@ -454,11 +457,14 @@ receiver; if there is none, it uses the source's newest voice. Up to 8 voice lan
 |---|---|---|
 | `zerosize-xmod` | Trait, ports, routes, engine, panel, resampling, test loopback, conformance tests | `serde`, `serde_json` (saved state), `getrandom` (ids) |
 | `zerosize-xmod-link` | Lanes, discovery, clock, edit requests | `iceoryx2`, exact version |
-| `zerosize-xmod-ui` | The XMOD page, drawn in the host synth's skin | `zerosize-ui` |
+| `zerosize-xmod-ui` | The XMOD page, drawn in the host synth's skin | `egui` 0.31, `zerosize-ui` branch `main` |
 
 The fourth deliverable is the integration skill (section 13).
 
 - Minimum Rust 1.89, set by iceoryx2. eight-rs, K5000RS and `zerosize-ui` state 1.88 and must raise it.
+- **A synth must name `zerosize-ui` by `branch = "main"`, as the page does.** VXT, Bluebox and digicore pin a `rev` today;
+  cargo would then build the kit twice and the page could not see the synth's skin. Their lockfiles still pin the commit.
+- Building `iceoryx2` needs libclang on the build machine.
 - MIT OR Apache-2.0, so it can go into the GPL synths (VXT, eight-rs, digicore) and the permissive ones.
 - Each plugin passes in plain numbers (position, playing, rate, maximum buffer) instead of nih-plug types.
 - A C interface to the same layout can come later for other languages. The layout is versioned from day one.

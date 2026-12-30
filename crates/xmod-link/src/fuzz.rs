@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{FORMAT, Random, Slot};
 use zerosize_xmod::{
-    Card, Clock, Curve, DestRole, Edit, From, InstanceId, Rate, Route, RouteId, Shape, SourceRole, Studio, To,
+    Card, Clock, Curve, DestRole, Edit, From, InstanceId, Rate, Route, RouteId, Shape, SourceRole, Spread, Studio, To,
     link::{CHUNK, Chunk, Head, LaneWriter},
 };
 
@@ -75,7 +75,8 @@ fn route(random: &mut Random, me: InstanceId, victim: InstanceId) -> Route {
         shape: [Shape::Linear, Shape::Squared, Shape::S][random.below(3) as usize],
         inverted: random.below(2) > 0,
     };
-    route.spread_ms = number(random) as f32;
+    let spread = number(random) as f32;
+    route.spread = if random.below(2) > 0 { Spread::Time(spread) } else { Spread::Beats(spread) };
     route.include_self = random.below(2) > 0;
     route
 }
@@ -176,7 +177,7 @@ fn nonsense_from_a_neighbour_does_no_harm() {
         }
         victim.out.clear();
         let n = 1 + random.below(512) as usize;
-        victim.render(n, Clock { song, playing: random.below(4) > 0 });
+        victim.render(n, Clock { song, playing: random.below(4) > 0, tempo: number(&mut random) });
         song += n as f64;
         for [audio, control] in &victim.out {
             assert!(audio.abs() <= 4.0 && control.abs() <= 1.0, "{audio} {control}");

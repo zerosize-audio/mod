@@ -79,13 +79,17 @@ fn all_to_one_adds_up() {
 
 #[test]
 fn spread_delays_one_synth_after_another() {
-    let (_studio, mut slots) = studio(4);
-    let mut route = Route::new(slots[0].from("control"), To::All(DestRole::Shape), 1.0);
-    route.spread_ms = 10.0;
-    slots[0].panel.put(route).unwrap();
-    let heard = hear(&mut slots, &mut 0.0);
-    for i in [1, 2] {
-        assert!((heard[i] - heard[i + 1] - slow(480)).abs() < 1e-6);
+    // At 120 beats per minute, a 50th of a beat takes 10 ms.
+    for spread in [Spread::Time(10.0), Spread::Beats(0.02)] {
+        let (_studio, mut slots) = studio(4);
+        let mut route = Route::new(slots[0].from("control"), To::All(DestRole::Shape), 1.0);
+        route.spread = spread;
+        slots[0].panel.put(route).unwrap();
+        let heard = hear(&mut slots, &mut 0.0);
+        for i in [1, 2] {
+            assert!((heard[i] - heard[i + 1] - slow(480)).abs() < 1e-6);
+        }
+        assert_eq!(slots[0].panel.clock(), Some((120.0, true)));
     }
 }
 
@@ -254,7 +258,7 @@ fn automatic_mode_needs_no_ticks() {
     while slots[1].out.last().is_none_or(|x| x[1] != 0.25) {
         assert!(started.elapsed().as_secs() < 20, "no connection");
         for slot in &mut slots {
-            slot.render(512, Clock { song, playing: true });
+            slot.render(512, Clock { song, playing: true, tempo: 120.0 });
         }
         song += 512.0;
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -278,7 +282,7 @@ fn engines_and_panels_live_on_threads_of_their_own() {
                 while running() {
                     // Two audio threads, about as fast as a real host with small blocks.
                     if started.elapsed().as_secs_f64() * 48_000.0 > song {
-                        slot.render(128, Clock { song, playing: true });
+                        slot.render(128, Clock { song, playing: true, tempo: 120.0 });
                         song += 128.0;
                     } else {
                         pause(1);
@@ -346,7 +350,7 @@ fn everyone_sees_how_routes_are_doing() {
 fn a_studio_without_a_link_still_plays() {
     let studio = Studio::offline("the folder cannot be written");
     let mut slot = Slot::new(&studio, FORMAT);
-    slot.render(512, Clock { song: 0.0, playing: true });
+    slot.render(512, Clock { song: 0.0, playing: true, tempo: 120.0 });
     assert_eq!(slot.panel.problem(), Some("the folder cannot be written"));
     assert_eq!(slot.panel.instances().len(), 1);
 }

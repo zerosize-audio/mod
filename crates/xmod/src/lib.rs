@@ -15,7 +15,7 @@
 //!
 //! // On the audio thread:
 //! let (mut left, mut right) = ([0.0; 32], [0.0; 32]);
-//! let clock = Clock { song: 0.0, playing: true };
+//! let clock = Clock { song: 0.0, playing: true, tempo: 120.0 };
 //! engine.render(&mut synth, clock, &[], [0.0; 4], [&mut left, &mut right]);
 //!
 //! // When the project is saved:
@@ -48,4 +48,4 @@ pub use plan::RouteState;
 pub use port::{
     DestInfo, DestRole, Fold, Modulate, PortId, Ports, Rate, Scope, Share, SourceInfo, SourceRole, Unit, Voice,
 };
-pub use route::{Card, DestCard, Edit, From, InstanceId, Route, RouteId, SourceCard, To};
+pub use route::{Card, DestCard, Edit, From, InstanceId, Route, RouteId, SourceCard, Spread, To};

@@ -113,7 +113,7 @@ pub struct Route {
     /// Silent, but not forgotten.
     pub muted: bool,
     /// To ALL only: each synth hears the source this much later than the one before it.
-    pub spread_ms: f32,
+    pub spread: Spread,
     /// To ALL only: the source's own synth takes part too.
     pub include_self: bool,
     /// To ALL only: synths that see the route for the first time take part. Switch it off once the route exists, and
@@ -132,7 +132,7 @@ impl Route {
             depth,
             curve: Curve::default(),
             muted: false,
-            spread_ms: 0.0,
+            spread: Spread::default(),
             include_self: false,
             new_synths_join: true,
         }
@@ -166,8 +166,48 @@ impl Route {
     /// Edits come from other plugins: replace what is not a usable number.
     pub(crate) fn sanitized(mut self) -> Self {
         self.depth = crate::math::sane(self.depth);
-        self.spread_ms = crate::math::sane(self.spread_ms).clamp(0.0, 10_000.0);
+        self.spread = self.spread.sanitized();
         self
+    }
+}
+
+/// How much later each synth follows than the one before it.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Spread {
+    /// Milliseconds.
+    Time(f32),
+    /// Quarter notes, at the tempo of the synth that receives.
+    Beats(f32),
+}
+
+impl Default for Spread {
+    fn default() -> Self {
+        Self::Time(0.0)
+    }
+}
+
+impl Spread {
+    /// The delay of the synth with this number.
+    pub(crate) fn times(self, rank: usize) -> Self {
+        match self {
+            Self::Time(ms) => Self::Time(ms * rank as f32),
+            Self::Beats(beats) => Self::Beats(beats * rank as f32),
+        }
+    }
+
+    pub(crate) fn seconds(self, tempo: f64) -> f64 {
+        match self {
+            Self::Time(ms) => f64::from(ms) * 0.001,
+            Self::Beats(beats) => f64::from(beats) * 60.0 / tempo,
+        }
+    }
+
+    fn sanitized(self) -> Self {
+        let sane = |x| crate::math::sane(x).max(0.0);
+        match self {
+            Self::Time(ms) => Self::Time(sane(ms).min(10_000.0)),
+            Self::Beats(beats) => Self::Beats(sane(beats).min(16.0)),
+        }
     }
 }
 

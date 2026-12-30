@@ -40,7 +40,7 @@ fn child() {
     loop {
         while started.elapsed().as_secs_f64() * 48_000.0 > song {
             slot.out.clear();
-            slot.render(512, Clock { song, playing: true });
+            slot.render(512, Clock { song, playing: true, tempo: 120.0 });
             song += 512.0;
         }
         for question in questions.try_iter() {

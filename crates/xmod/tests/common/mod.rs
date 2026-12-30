@@ -132,7 +132,7 @@ pub fn play(slots: &mut [Slot], song: &mut f64, blocks: usize) {
     for _ in 0..blocks {
         settle(slots);
         for slot in slots.iter_mut() {
-            slot.render(512, Clock { song: *song, playing: true });
+            slot.render(512, Clock { song: *song, playing: true, tempo: 120.0 });
         }
         *song += 512.0;
     }
