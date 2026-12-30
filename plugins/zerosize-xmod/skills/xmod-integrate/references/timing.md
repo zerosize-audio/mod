@@ -4,8 +4,8 @@ The SDK lines synths up by **song position**. Give `Engine::render` the position
 host frames, and the SDK does the rest: other sample rates, other buffer sizes, lost blocks.
 
 `Format` has both rates and both block lengths. `host_buffer` decides how late a route is, so give the host's real maximum.
-Every route is one host buffer
-late, or a little more after a conversion of rates, also when a synth modulates itself.
+Every route is one host buffer late, or
+a little more after a conversion of rates, also when a synth modulates itself.
 
 ## The synth renders on the host's audio thread
 
@@ -26,7 +26,9 @@ fn process<S: Modulate>(
 }
 ```
 
-If the plugin splits a buffer at events, add the frames that are done to `song`, and give each piece only its own notes.
+If the plugin splits a buffer at events, add the frames that are done to `song`, and give each piece only the notes that
+it begins with. Pass empty pieces on too, as when two notes share a frame: the notes count, and the synth is called with 0
+frames, as before.
 
 ## The synth renders on a worker behind a ring buffer
 

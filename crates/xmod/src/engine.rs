@@ -139,7 +139,7 @@ impl<M: Modulate> Engine<M> {
     ///
     /// `notes` are in order of time. They are only for the SDK's own sources, such as the gate, and for [`Fold::Newest`](crate::Fold::Newest):
     /// the synth starts and stops its notes itself. A plugin that cuts the host's buffer at each note passes the note with
-    /// the block that begins with it. The block may be empty. `macros` are the plugin's four macro parameters, from 0 to 1. Without routes the synth renders exactly as it
+    /// the block that begins with it. The block may be empty: then the synth renders 0 frames, as it would alone. `macros` are the plugin's four macro parameters, from 0 to 1. Without routes the synth renders exactly as it
     /// would alone. Before [`prepare`](Self::prepare) nothing is modulated.
     ///
     /// # Panics
@@ -149,9 +149,7 @@ impl<M: Modulate> Engine<M> {
         let [left, right] = out;
         assert_eq!(left.len(), right.len(), "both channels have the same length");
         let Some(format) = self.format else {
-            if !left.is_empty() {
-                self.buffers.render(synth, [left, right]);
-            }
+            self.buffers.render(synth, [left, right]);
             return;
         };
         if left.is_empty() {
@@ -159,6 +157,7 @@ impl<M: Modulate> Engine<M> {
                 self.buffers.note(note);
                 self.builtins.note(note);
             }
+            self.buffers.render(synth, [left, right]);
             return;
         }
         let length = left.len();

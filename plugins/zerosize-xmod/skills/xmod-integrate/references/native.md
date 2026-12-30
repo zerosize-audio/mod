@@ -91,6 +91,10 @@ impl Modulate for Tiny {
 
 `examples/native` in the SDK's repository is a complete synth with voices.
 
+**This example is written to be short, not fast.** Looking up offsets for each sample costs a third more time in a small
+synth, also for people who use no routes. Look up `block.audio(dest, None)` once per block, `tap` whole slices, and ask
+`block.wanted` before you prepare a signal. Measure the time without routes against the untouched clone.
+
 ## When the engine is a crate of its own
 
 Do not make the engine depend on the SDK. Give it a trait with two calls per sample, and implement that in the plugin:
@@ -147,7 +151,7 @@ voice whose count changed last, go back to the last one that still sounds when i
 - A value that is used only inside firmware, if everything that it moves is a port already.
 - A setting of something on another thread, where no route arrives, such as an effect behind the engine. Consider moving the
   effect first.
-- The macros themselves: they are sources of every synth.
+- The macros themselves: they are sources of every synth. Name them in `inventory` too, even if only the plugin knows them.
 - A name, a preset number or a window size is no parameter at all. Leave it out of `inventory`.
 
 ## Inventory

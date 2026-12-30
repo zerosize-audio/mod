@@ -42,7 +42,9 @@ impl Modulate for Synth {
     }
 
     fn render(&mut self, block: &mut ModBlock<'_, Self>, [left, right]: [&mut [f32]; 2]) {
-        self.heard = block.control(Dest::In, None, block.frames() - 1);
+        if block.frames() > 0 {
+            self.heard = block.control(Dest::In, None, block.frames() - 1);
+        }
         for (slot, key) in self.keys.iter().enumerate() {
             let Some(key) = *key else { continue };
             let voice = Voice { slot: slot as u8, key, channel: 0 };
@@ -127,6 +129,27 @@ fn newest_follows_the_newest_note() {
     assert!(heard == 0.1 || heard == 0.3, "{heard}");
     test.synths[0].keys = [None; 4];
     assert_eq!(test.hear(&[], [0.0; 4]), 0.0);
+}
+
+#[test]
+fn newest_follows_a_key_that_is_played_again() {
+    // In any order of the slots, while the first voice still fades out.
+    for (old, new) in [(0, 2), (2, 0)] {
+        let mut test = Test::new("env");
+        let level = |slot: usize| 0.1 + slot as f32 / 10.0;
+        test.synths[0].keys[old] = Some(60);
+        assert_eq!(test.hear(&[on(60)], [0.0; 4]), level(old));
+        // Known before the new voice starts.
+        assert_eq!(test.hear(&[on(60)], [0.0; 4]), level(old));
+        test.synths[0].keys[new] = Some(60);
+        assert_eq!(test.hear(&[], [0.0; 4]), level(new));
+        // At the same moment, with another key in between.
+        test.synths[0].keys[3] = Some(64);
+        assert_eq!(test.hear(&[on(64)], [0.0; 4]), 0.4);
+        // The synth restarts the voice that has the key.
+        test.synths[0].keys[old] = None;
+        assert_eq!(test.hear(&[on(60)], [0.0; 4]), level(new));
+    }
 }
 
 #[test]

@@ -72,6 +72,9 @@ that holds the finished signal. Read [references/native.md](references/native.md
    host, and copies of a track.
 4. The clock, and the thread that renders: [references/timing.md](references/timing.md).
 5. Four macros as host parameters `macro1` to `macro4`, 0 to 1, given to `Engine::render`.
+6. A way to give the plugin another studio in tests. The plugin's **existing** tests may set up audio too, and would then join
+   the real studio of whoever runs them, next to their music. Use `Studio::loopback()`, or `zerosize_xmod_link::studio_in` with
+   a temporary folder.
 
 **Check:** it builds without warnings, and the program from step 2 prints the same hash as in the clone.
 

@@ -13,7 +13,18 @@ pub(crate) struct Follow {
     /// The voice that `slot` took over from in this block, and the frame at which it did.
     before: Option<(u8, usize)>,
     offered: Option<u8>,
+    /// The voice with the newest key that started last, and when. It is taken if no voice starts, as when the synth
+    /// restarts the voice that already plays the key.
+    likely: Option<(u8, u32)>,
     written: bool,
+}
+
+/// When a voice was last heard, to tell a new voice from an older one that still fades out with the same key.
+#[derive(Clone, Copy, Default, Debug)]
+struct Heard {
+    who: Option<(u8, u8)>,
+    since: u32,
+    last: u32,
 }
 
 /// The buffers behind a [`ModBlock`]. Allocated once.
@@ -25,6 +36,10 @@ pub(crate) struct Buffers {
     pub(crate) wanted: Vec<bool>,
     pub(crate) infos: Vec<Option<SourceInfo>>,
     follow: Vec<Follow>,
+    /// For each source, every voice.
+    heard: Vec<[Heard; 256]>,
+    /// Counts blocks.
+    now: u32,
     newest: Option<(u8, u8)>,
 }
 
@@ -38,6 +53,8 @@ impl Buffers {
             wanted: vec![false; sources],
             infos: M::Source::ALL.iter().map(|s| M::source(*s).shared()).collect(),
             follow: vec![Follow::default(); sources],
+            heard: vec![[Heard::default(); 256]; sources],
+            now: 0,
             newest: None,
         }
     }
@@ -61,9 +78,19 @@ impl Buffers {
                 tap[..frames].fill(0.0);
             }
         }
-        self.follow.iter_mut().for_each(|f| (f.before, f.offered, f.written) = (None, None, false));
+        self.now = self.now.wrapping_add(u32::from(frames > 0));
+        for f in &mut self.follow {
+            (f.before, f.offered, f.likely, f.written) = (None, None, None, false);
+        }
         synth.render(&mut ModBlock { frames, buffers: self, synth: PhantomData }, out);
+        if frames == 0 {
+            return;
+        }
         for follow in &mut self.follow {
+            if let Some((slot, _)) = follow.likely.filter(|_| !follow.settled) {
+                follow.slot = Some(slot);
+                continue;
+            }
             // The followed voice has ended, or firmware plays notes that nobody sent it. Take one that sounds.
             if !follow.written {
                 follow.slot = follow.offered;
@@ -115,7 +142,21 @@ impl<M: Modulate> ModBlock<'_, M> {
         let info = b.infos[i].as_ref().filter(|_| b.wanted[i])?;
         let follow = &mut b.follow[i];
         if let (Fold::Newest, Some(voice)) = (info.fold, voice) {
-            if !follow.settled && b.newest.is_none_or(|n| n == (voice.key, voice.channel)) {
+            let who = (voice.key, voice.channel);
+            let heard = &mut b.heard[i][usize::from(voice.slot)];
+            if heard.who != Some(who) || b.now.wrapping_sub(heard.last) > 1 {
+                *heard = Heard { who: Some(who), since: b.now, last: b.now };
+            }
+            heard.last = b.now;
+            let since = heard.since;
+            let newest = !follow.settled && b.newest.is_none_or(|n| n == who);
+            if newest && since != b.now {
+                let age = |since: u32| b.now.wrapping_sub(since);
+                if follow.likely.is_none_or(|(_, other)| age(since) < age(other)) {
+                    follow.likely = Some((voice.slot, since));
+                }
+            }
+            if newest && since == b.now {
                 follow.before = follow.slot.filter(|slot| *slot != voice.slot).map(|slot| (slot, start));
                 follow.slot = Some(voice.slot);
                 follow.settled = true;
