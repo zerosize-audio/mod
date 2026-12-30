@@ -67,6 +67,7 @@ that holds the finished signal. Read [references/native.md](references/native.md
 
    The build needs Rust 1.89 and **libclang** (`libclang-dev` on Debian; add it to CI). If `zerosize-ui` is locked at an
    older commit, run `cargo update -p zerosize-ui`.
+   Do not build with `panic = "abort"`: the SDK catches a panic of its shared memory library, which would end the host then.
 2. `ports!` and `Modulate`, as in [references/native.md](references/native.md).
 3. The synth's place in the studio: copy [templates/seat.rs](templates/seat.rs). It covers projects that load late, undo in the
    host, and copies of a track.

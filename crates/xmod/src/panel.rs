@@ -5,6 +5,7 @@ use std::{
     error::Error,
     fmt,
     marker::PhantomData,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -141,7 +142,8 @@ impl Studio {
             let inner = Arc::clone(&inner);
             let work = move || {
                 while !inner.stop.load(Relaxed) {
-                    inner.tick();
+                    // Whatever goes wrong in the link, the next round may work, and the host must not notice.
+                    drop(catch_unwind(AssertUnwindSafe(|| inner.tick())));
                     std::thread::park_timeout(TICK);
                 }
             };

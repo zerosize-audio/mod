@@ -3,6 +3,7 @@
 use std::{
     collections::HashMap,
     fmt,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path as FilePath,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -25,6 +26,8 @@ use crate::{
 const LOOK: Duration = Duration::from_millis(100);
 /// How often to look for synths that died.
 const CLEAN: Duration = Duration::from_millis(1000);
+/// How often to try to free what a dead synth has left behind.
+const TRIES: u32 = 5;
 
 /// An instance that lives in this copy of the library.
 struct Member {
@@ -54,6 +57,8 @@ struct State {
     outdated: Vec<Outdated>,
     looked: Option<Instant>,
     cleaned: Instant,
+    /// How many more times to free what dead synths have left behind.
+    tries: u32,
 }
 
 /// Connects the synths that use the same folder.
@@ -92,6 +97,7 @@ impl Shared {
             outdated: Vec::new(),
             looked: None,
             cleaned: Instant::now(),
+            tries: if free_dead(&node) { 0 } else { TRIES },
         };
         drop(register.clean());
         Ok(Self { layout, register, state: Mutex::new(state), node })
@@ -110,8 +116,11 @@ impl Shared {
         if state.cleaned.elapsed() > CLEAN {
             state.cleaned = Instant::now();
             if self.register.clean().unwrap_or(false) {
-                // Somebody crashed. This frees the memory it has left behind.
-                self.node.try_cleanup_dead_nodes();
+                // Somebody crashed.
+                state.tries = TRIES;
+            }
+            if state.tries > 0 {
+                state.tries = if free_dead(&self.node) { 0 } else { state.tries - 1 };
             }
         }
         let entries = self.register.entries();
@@ -130,12 +139,28 @@ impl Shared {
     }
 }
 
+/// Frees the memory that crashed synths have left behind. Returns whether nothing is left to do.
+///
+/// iceoryx2 can take a synth that is just starting for a dead one, and panics when it then finds it alive. That must not
+/// reach the host. Nothing has been changed at that point, so it is safe to go on.
+fn free_dead(node: &Node<Files>) -> bool {
+    unharmed(|| node.try_cleanup_dead_nodes().failed_cleanups == 0)
+}
+
+/// `false` if this panics.
+fn unharmed(work: impl FnOnce() -> bool) -> bool {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or(false)
+}
+
 fn open_node(memory: &FilePath) -> Result<Node<Files>, LinkError> {
     let error = |e: &dyn fmt::Debug| LinkError::from(format!("{e:?}"));
     let path = memory.to_str().ok_or("the path is not Unicode")?;
     let mut config = Config::default();
     config.global.set_root_path(&Path::new(path.as_bytes()).map_err(|e| error(&e))?);
     config.global.prefix = FileName::new(b"xmod_").map_err(|e| error(&e))?;
+    // Only through `free_dead`: these would run it on the host's threads, with nothing to stop a panic.
+    config.global.node.cleanup_dead_nodes_on_creation = false;
+    config.global.node.cleanup_dead_nodes_on_destruction = false;
     NodeBuilder::new()
         .config(&config)
         .signal_handling_mode(SignalHandlingMode::Disabled)
@@ -272,5 +297,16 @@ impl Link for Shared {
 
     fn open_lane(&self, id: InstanceId, serial: u64) -> Option<Box<dyn LaneReader>> {
         Some(Box::new(OpenLane::open(&self.node, id, serial).ok()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_in_the_library_counts_as_a_failure() {
+        assert!(unharmed(|| true) && !unharmed(|| false));
+        assert!(!unharmed(|| panic!("on purpose")));
     }
 }

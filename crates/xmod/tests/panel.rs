@@ -492,3 +492,50 @@ fn synths_that_start_at_once_get_different_names() {
     settle(&slots);
     assert_eq!(names(&slots), settled, "and then they stay");
 }
+
+/// A link that panics now and then, like a library with a bug.
+#[derive(Default)]
+struct Shaky {
+    rounds: std::sync::atomic::AtomicU32,
+}
+
+impl Link for Shaky {
+    fn claim(&self, _: InstanceId) -> Result<(), ClaimError> {
+        Ok(())
+    }
+    fn leave(&self, _: InstanceId) {}
+    fn publish(&self, _: Arc<Card>) {}
+    fn cards(&self) -> Vec<Arc<Card>> {
+        Vec::new()
+    }
+    fn post(&self, _: InstanceId, _: InstanceId, _: Edit) {}
+    fn inbox(&self, _: InstanceId) -> Vec<Edit> {
+        let round = self.rounds.fetch_add(1, Relaxed);
+        // Not in `join`, which ticks once itself.
+        assert!(!(1..4).contains(&round), "on purpose");
+        Vec::new()
+    }
+    fn publish_status(&self, _: InstanceId, _: &[RouteStatus]) {}
+    fn status(&self) -> Vec<RouteStatus> {
+        Vec::new()
+    }
+    fn create_lane(&self, _: InstanceId, _: u64, _: Rate) -> Result<Box<dyn LaneWriter>, LinkError> {
+        Err("none".into())
+    }
+    fn open_lane(&self, _: InstanceId, _: u64) -> Option<Box<dyn LaneReader>> {
+        None
+    }
+}
+
+#[test]
+fn a_panic_in_the_link_does_not_end_the_background_work() {
+    let link = Arc::new(Shaky::default());
+    let info = SynthInfo { name: "S", version: "1" };
+    let (_engine, panel) = Studio::shared(link.clone()).join::<Probe>(&info, None);
+    let started = std::time::Instant::now();
+    while link.rounds.load(Relaxed) < 10 {
+        assert!(started.elapsed().as_secs() < 10, "the thread has ended");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_ne!(panel.save(), "");
+}
