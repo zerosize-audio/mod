@@ -105,7 +105,9 @@ fn curves_and_mute_reach_the_sound() {
     slots[0].panel.put(route).unwrap();
     slots[0].panel.mute_all(true);
     assert_eq!(hear(&mut slots, &mut song)[1], 0.0);
-    slots[0].panel.mute_all(false);
+    // Whoever muted, anyone can open them again.
+    assert!(slots[1].panel.is_muted());
+    slots[1].panel.mute_all(false);
     assert_eq!(hear(&mut slots, &mut song)[1], -0.25);
 }
 
@@ -180,12 +182,12 @@ fn a_synth_that_was_closed_reconnects() {
     let (studio, mut slots) = studio(2);
     let mut song = 0.0;
     slots[0].synth.control = half;
-    let route = slots[1].panel.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
+    slots[1].panel.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
     assert_eq!(hear(&mut slots, &mut song)[1], 0.25);
     let saved = slots.remove(0).panel.save();
     play(&mut slots, &mut song, 50);
     assert_eq!(slots[0].out.last().unwrap()[1], 0.0, "nobody is there");
-    assert_eq!(slots[0].panel.status(route), []);
+    assert_eq!(slots[0].panel.status(), []);
     let mut back = Slot::restore(&studio, FORMAT, Some(&saved));
     back.synth.control = half;
     slots.insert(0, back);
@@ -294,4 +296,124 @@ fn engines_and_panels_live_on_threads_of_their_own() {
     });
     assert!(b.out.iter().all(|x| (0.0..=0.5).contains(&x[1])), "never more than two fading routes");
     assert!(b.out.iter().any(|x| x[1] == 0.25), "the route was fully open");
+}
+
+#[test]
+fn undo_takes_back_edits_at_any_synth() {
+    let (_studio, mut slots) = studio(3);
+    let mut song = 0.0;
+    slots[0].synth.control = half;
+    let editor = slots[2].panel.clone();
+    let id = editor.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
+    assert_eq!(hear(&mut slots, &mut song)[1], 0.25);
+    // A slider is dragged: many changes, one step.
+    let mut route = editor.routes()[0].clone();
+    for depth in [0.6, 0.7, 0.8, 1.0] {
+        route.depth = depth;
+        editor.put(route.clone()).unwrap();
+        settle(&slots);
+    }
+    editor.remove(id);
+    assert_eq!(hear(&mut slots, &mut song)[1], 0.0);
+    for expected in [0.5, 0.25, 0.0] {
+        assert!(editor.undo());
+        assert_eq!(hear(&mut slots, &mut song)[1], expected);
+    }
+    assert!(!editor.undo() && !editor.can_undo());
+
+    let all = editor.connect(slots[0].from("control"), To::All(DestRole::Shape), 0.5).unwrap();
+    settle(&slots);
+    editor.set_amount(slots[1].panel.id(), all, -1.0);
+    assert_eq!(hear(&mut slots, &mut song), [0.0, -0.25, 0.25]);
+    editor.undo();
+    assert_eq!(hear(&mut slots, &mut song), [0.0, 0.25, 0.25]);
+}
+
+#[test]
+fn everyone_sees_how_routes_are_doing() {
+    let (_studio, mut slots) = studio(3);
+    slots[0].synth.control = half;
+    let route = slots[0].panel.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
+    play(&mut slots, &mut 0.0, 20);
+    settle(&slots);
+    let seen = slots[2].panel.status();
+    assert_eq!(seen, slots[1].panel.status());
+    assert_eq!((seen[0].route, seen[0].synth, seen[0].source), (route, slots[1].panel.id(), slots[0].panel.id()));
+    assert_eq!((seen[0].state, seen[0].delay, seen[0].level), (RouteState::Live, 544, 0.25));
+}
+
+#[test]
+fn a_studio_without_a_link_still_plays() {
+    let studio = Studio::offline("the folder cannot be written");
+    let mut slot = Slot::new(&studio, FORMAT);
+    slot.render(512, Clock { song: 0.0, playing: true });
+    assert_eq!(slot.panel.problem(), Some("the folder cannot be written"));
+    assert_eq!(slot.panel.instances().len(), 1);
+}
+
+mod many {
+    use zerosize_xmod::*;
+
+    ports! {
+        #[rustfmt::skip]
+        pub enum Source {
+            S00, S01, S02, S03, S04, S05, S06, S07, S08, S09, S10, S11, S12, S13, S14, S15, S16, S17, S18, S19, S20, S21, S22,
+            S23, S24, S25, S26, S27, S28, S29, S30, S31, S32, S33, S34, S35, S36, S37, S38, S39, S40, S41, S42, S43, S44, S45,
+            S46, S47, S48, S49, S50, S51, S52, S53, S54, S55, S56, S57, S58, S59, S60, S61, S62, S63, S64, S65, S66, S67, S68,
+        }
+    }
+    ports! { pub enum Dest {} }
+
+    pub struct Many;
+
+    impl Modulate for Many {
+        type Source = Source;
+        type Dest = Dest;
+        fn source(source: Source) -> Share<SourceInfo> {
+            let id: &'static str = format!("{source:?}").to_lowercase().leak();
+            let (group, name, rate, scope, fold) = ("MANY", id, Rate::Control, Scope::Global, Fold::Sum);
+            let (glide_ms, bipolar, role) = (0.0, true, None);
+            Share::Shared(SourceInfo { id: PortId(id), group, name, rate, scope, fold, glide_ms, bipolar, role })
+        }
+        fn dest(dest: Dest) -> Share<DestInfo> {
+            match dest {}
+        }
+        fn inventory(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn render(&mut self, _: &mut ModBlock<'_, Self>, _: [&mut [f32]; 2]) {}
+    }
+}
+
+#[test]
+fn a_synth_sends_64_sources_and_says_so() {
+    let studio = Studio::loopback();
+    let (_engine, many) = studio.join::<many::Many>(&INFO, None);
+    let slot = Slot::new(&studio, FORMAT);
+    for i in 0..69 {
+        let from = From::Port { instance: many.id(), port: format!("s{i:02}") };
+        slot.panel.connect(from, slot.to("control_in"), 0.1).unwrap();
+    }
+    for _ in 0..4 {
+        many.tick();
+        slot.panel.tick();
+    }
+    let states: Vec<_> = slot.panel.status().iter().map(|s| s.state).collect();
+    assert_eq!(states.iter().filter(|s| **s == RouteState::NoLane).count(), 69 - MAX_LANES);
+    assert_eq!(states.len(), 69);
+}
+
+#[test]
+fn samples_that_are_far_too_loud_stay_harmless() {
+    let (_studio, mut slots) = studio(2);
+    // Finite, but the curve squares it, and two routes with opposite signs would make a NaN.
+    slots[0].synth.control = |_| f32::MAX;
+    for depth in [1.0, -1.0] {
+        let mut route = Route::new(slots[0].from("control"), slots[1].to("control_in"), depth);
+        route.curve.shape = Shape::Squared;
+        slots[1].panel.put(route).unwrap();
+    }
+    let heard = hear(&mut slots, &mut 0.0);
+    assert!(heard[1].is_finite());
+    assert!(slots[1].panel.status().iter().all(|s| s.level.is_finite()));
 }

@@ -22,6 +22,13 @@ pub enum RouteState {
     Stopped,
     /// An audio route between hosts that run at different sample rates.
     OtherRate,
+    /// The source's synth already sends as many sources as it can.
+    NoLane,
+}
+
+impl RouteState {
+    /// Every state, in order.
+    pub const ALL: [Self; 6] = [Self::Waiting, Self::Live, Self::Late, Self::Stopped, Self::OtherRate, Self::NoLane];
 }
 
 /// Written by the engine, read by the page.
@@ -40,8 +47,7 @@ impl Meter {
     }
 
     pub(crate) fn get(&self) -> (RouteState, u32, f32) {
-        use RouteState::{Late, Live, OtherRate, Stopped, Waiting};
-        let state = [Waiting, Live, Late, Stopped, OtherRate][usize::from(self.state.load(Relaxed))];
+        let state = RouteState::ALL[usize::from(self.state.load(Relaxed))];
         (state, self.delay.load(Relaxed), f32::from_bits(self.level.load(Relaxed)))
     }
 }

@@ -80,7 +80,12 @@ fn pair(source: Format, receiver: Format) -> Vec<Slot> {
 }
 
 fn delays(slot: &Slot) -> Vec<(RouteState, u32)> {
-    slot.panel.routes().iter().flat_map(|r| slot.panel.status(r.id)).map(|s| (s.state, s.delay)).collect()
+    {
+        let status = slot.panel.status();
+        let routes = slot.panel.routes();
+        let of = |r: &Route| status.iter().find(|s| s.route == r.id).map(|s| (s.state, s.delay));
+        routes.iter().filter_map(of).collect()
+    }
 }
 
 #[test]

@@ -9,8 +9,8 @@ use std::{
 };
 
 use crate::{
-    Card, Edit, InstanceId, Rate,
-    link::{CHUNK, CHUNKS, Chunk, Head, LaneReader, LaneWriter, Link, LinkError, Taken},
+    Card, Edit, InstanceId, Rate, RouteStatus,
+    link::{CHUNK, CHUNKS, Chunk, ClaimError, Head, LaneReader, LaneWriter, Link, LinkError},
 };
 
 /// A few numbers that one thread writes and others read whole, without locks.
@@ -47,7 +47,6 @@ impl<const N: usize> Cell<N> {
 const CHUNK_WORDS: usize = 2 + CHUNK / 2;
 
 struct Lane {
-    serial: u64,
     chunks: Box<[Cell<CHUNK_WORDS>]>,
     head: Cell<7>,
 }
@@ -109,10 +108,16 @@ fn slot(n: i64) -> usize {
 }
 
 #[derive(Default)]
+struct Member {
+    card: Option<Arc<Card>>,
+    inbox: Vec<Edit>,
+    status: Vec<RouteStatus>,
+}
+
+#[derive(Default)]
 struct Hub {
-    members: HashMap<InstanceId, (Option<Arc<Card>>, Vec<Edit>)>,
-    lanes: HashMap<(InstanceId, String), Weak<Lane>>,
-    lanes_made: u64,
+    members: HashMap<InstanceId, Member>,
+    lanes: HashMap<(InstanceId, u64), Weak<Lane>>,
 }
 
 /// Connects the instances that share this value.
@@ -123,19 +128,15 @@ impl Loopback {
     fn hub(&self) -> MutexGuard<'_, Hub> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
-
-    fn lane(&self, id: InstanceId, port: &str) -> Option<Arc<Lane>> {
-        self.hub().lanes.get(&(id, port.to_owned()))?.upgrade()
-    }
 }
 
 impl Link for Loopback {
-    fn claim(&self, id: InstanceId) -> Result<(), Taken> {
+    fn claim(&self, id: InstanceId) -> Result<(), ClaimError> {
         let mut hub = self.hub();
         if hub.members.contains_key(&id) {
-            return Err(Taken);
+            return Err(ClaimError::Taken);
         }
-        hub.members.insert(id, (None, Vec::new()));
+        hub.members.insert(id, Member::default());
         Ok(())
     }
 
@@ -145,40 +146,46 @@ impl Link for Loopback {
 
     fn publish(&self, card: Arc<Card>) {
         if let Some(member) = self.hub().members.get_mut(&card.id) {
-            member.0 = Some(card);
+            member.card = Some(card);
         }
     }
 
     fn cards(&self) -> Vec<Arc<Card>> {
-        self.hub().members.values().filter_map(|m| m.0.clone()).collect()
+        self.hub().members.values().filter_map(|m| m.card.clone()).collect()
     }
 
-    fn post(&self, to: InstanceId, edit: Edit) {
+    fn post(&self, _from: InstanceId, to: InstanceId, edit: Edit) {
         if let Some(member) = self.hub().members.get_mut(&to) {
-            member.1.push(edit);
+            member.inbox.push(edit);
         }
     }
 
     fn inbox(&self, id: InstanceId) -> Vec<Edit> {
-        self.hub().members.get_mut(&id).map(|m| std::mem::take(&mut m.1)).unwrap_or_default()
+        self.hub().members.get_mut(&id).map(|m| std::mem::take(&mut m.inbox)).unwrap_or_default()
     }
 
-    fn create_lane(&self, id: InstanceId, port: &str, _rate: Rate) -> Result<Box<dyn LaneWriter>, LinkError> {
+    fn publish_status(&self, id: InstanceId, status: &[RouteStatus]) {
+        if let Some(member) = self.hub().members.get_mut(&id) {
+            member.status = status.to_vec();
+        }
+    }
+
+    fn status(&self) -> Vec<RouteStatus> {
+        self.hub().members.values().flat_map(|m| m.status.clone()).collect()
+    }
+
+    fn create_lane(&self, id: InstanceId, serial: u64, _rate: Rate) -> Result<Box<dyn LaneWriter>, LinkError> {
         let mut hub = self.hub();
         hub.lanes.retain(|_, lane| lane.strong_count() > 0);
-        hub.lanes_made += 1;
         let chunks = (0..CHUNKS).map(|_| Cell::new()).collect();
-        let lane = Arc::new(Lane { serial: hub.lanes_made, chunks, head: Cell::new() });
-        hub.lanes.insert((id, port.to_owned()), Arc::downgrade(&lane));
+        let lane = Arc::new(Lane { chunks, head: Cell::new() });
+        hub.lanes.insert((id, serial), Arc::downgrade(&lane));
         Ok(Box::new(Writer(lane)))
     }
 
-    fn lane_serial(&self, id: InstanceId, port: &str) -> Option<u64> {
-        self.lane(id, port).map(|lane| lane.serial)
-    }
-
-    fn open_lane(&self, id: InstanceId, port: &str) -> Option<Box<dyn LaneReader>> {
-        self.lane(id, port).map(|lane| Box::new(Reader(lane)) as _)
+    fn open_lane(&self, id: InstanceId, serial: u64) -> Option<Box<dyn LaneReader>> {
+        let lane = self.hub().lanes.get(&(id, serial))?.upgrade()?;
+        Some(Box::new(Reader(lane)))
     }
 }
 
@@ -189,8 +196,8 @@ mod tests {
     #[test]
     fn a_racing_reader_never_sees_a_torn_chunk() {
         let link = Loopback::default();
-        let mut writer = link.create_lane(InstanceId(1), "x", Rate::Audio).unwrap();
-        let mut reader = link.open_lane(InstanceId(1), "x").unwrap();
+        let mut writer = link.create_lane(InstanceId(1), 5, Rate::Audio).unwrap();
+        let mut reader = link.open_lane(InstanceId(1), 5).unwrap();
         std::thread::scope(|s| {
             let writing = s.spawn(move || {
                 for n in 0..400_000i64 {
@@ -218,16 +225,13 @@ mod tests {
     fn ids_and_lanes_end_with_their_owner() {
         let link = Loopback::default();
         let id = InstanceId(7);
-        assert_eq!(link.claim(id), Ok(()));
-        assert_eq!(link.claim(id), Err(Taken));
+        assert!(link.claim(id).is_ok());
+        assert!(matches!(link.claim(id), Err(ClaimError::Taken)));
         link.leave(id);
-        assert_eq!(link.claim(id), Ok(()));
-        let writer = link.create_lane(id, "x", Rate::Audio).unwrap();
-        let first = link.lane_serial(id, "x");
-        assert!(first.is_some());
+        assert!(link.claim(id).is_ok());
+        let writer = link.create_lane(id, 5, Rate::Audio).unwrap();
+        assert!(link.open_lane(id, 5).is_some());
         drop(writer);
-        assert_eq!(link.lane_serial(id, "x"), None);
-        let _writer = link.create_lane(id, "x", Rate::Audio).unwrap();
-        assert_ne!(link.lane_serial(id, "x"), first);
+        assert!(link.open_lane(id, 5).is_none());
     }
 }

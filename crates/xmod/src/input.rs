@@ -6,7 +6,7 @@
 
 use crate::{
     link::{CHUNK, CONTROL_STEP, Chunk, Head, LaneReader},
-    math::{Glide, Sinc, sane},
+    math::{Glide, Sinc, sane_sample},
     plan::RouteState,
 };
 
@@ -90,14 +90,15 @@ impl Line {
         window: &mut [f32],
         out: &mut [f32],
     ) -> RouteState {
-        let Some(head) = self.reader.head() else { return RouteState::Waiting };
+        let Some(head) = self.reader.head().filter(Head::is_plausible) else { return RouteState::Waiting };
         let moved = head.end != self.seen;
         self.seen = head.end;
         if head.rate != now.rate {
             return if control { self.newest_value(&head, out) } else { RouteState::OtherRate };
         }
         if moved {
-            if self.missing > 0 && self.stalled < 0.1 * now.rate {
+            // A gap longer than any delay is not lateness: the streams have come apart.
+            if (1..=MAX_DELAY).contains(&self.missing) && self.stalled < 0.1 * now.rate {
                 self.delay += (self.missing + 63) / 64 * 64;
             } else if self.missing > 0 {
                 self.offset = None;
@@ -205,7 +206,7 @@ impl Line {
                 return false;
             }
             for (y, x) in part.iter_mut().zip(&self.chunk.samples[skip..]) {
-                *y = sane(*x);
+                *y = sane_sample(*x);
             }
             done += count;
         }

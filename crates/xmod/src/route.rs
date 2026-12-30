@@ -182,6 +182,8 @@ pub enum Edit {
     Amount(RouteId, f32),
     /// Rename the instance.
     Rename(String),
+    /// Silence every route of the studio, or stop doing so.
+    MuteAll(bool),
 }
 
 /// A source, as other synths see it.
@@ -257,10 +259,43 @@ pub struct Card {
     pub amounts: BTreeMap<RouteId, f32>,
     /// The sources of others that it listens to.
     pub listens: Vec<(InstanceId, String)>,
+    /// The sources it is sending, each with a number that is new whenever the lane is.
+    pub lanes: Vec<(String, u64)>,
     /// It cannot send any more sources.
     pub lanes_full: bool,
     /// Somebody pressed MUTE ALL ROUTES here.
     pub mute_all: bool,
+}
+
+/// A name that can be drawn: one short line, without characters that turn the text around it.
+pub(crate) fn plain_name(name: &str) -> String {
+    let odd = |c: char| {
+        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    name.chars().filter(|c| !odd(*c)).take(40).collect::<String>().trim().to_owned()
+}
+
+impl Card {
+    /// Repairs a card that another process wrote. Every link has to do this before it passes the card on.
+    #[must_use]
+    pub fn sanitized(mut self) -> Self {
+        for text in [&mut self.name, &mut self.synth, &mut self.version] {
+            *text = plain_name(text);
+        }
+        for text in self.sources.iter_mut().flat_map(|s| [&mut s.group, &mut s.name]) {
+            *text = plain_name(text);
+        }
+        for dest in &mut self.dests {
+            (dest.group, dest.name) = (plain_name(&dest.group), plain_name(&dest.name));
+            dest.max_depth = crate::math::sane(dest.max_depth).clamp(1e-6, 1e6);
+        }
+        // Nobody can speak for somebody else.
+        self.routes.retain(|r| r.keeper() == Some(self.id));
+        self.routes.truncate(crate::MAX_ROUTES);
+        self.routes = self.routes.into_iter().map(Route::sanitized).collect();
+        self.amounts.values_mut().for_each(|a| *a = crate::math::sane(*a));
+        self
+    }
 }
 
 /// What a plugin keeps in its saved state.

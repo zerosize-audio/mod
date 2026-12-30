@@ -5,7 +5,11 @@ use std::{
     error::Error,
     fmt,
     marker::PhantomData,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::Ordering::Relaxed},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -13,17 +17,25 @@ use crate::{
     Card, Curve, DestCard, Edit, Engine, From, InstanceId, Modulate, Ports, Rate, Route, RouteId, SourceCard, To,
     builtin,
     input::Line,
-    link::Link,
+    link::{ClaimError, Link, LinkError, Outdated},
     loopback::Loopback,
     output::Publisher,
     plan::{Exchange, Input, Meter, Output, Plan, RouteState},
-    route::Saved,
+    route::{Saved, plain_name},
 };
 
 /// Lanes that one instance can publish at the same time.
 pub const MAX_LANES: usize = 64;
 /// Lanes that one instance can listen to, and routes that it can store.
 pub const MAX_ROUTES: usize = 256;
+/// Amounts that one instance remembers for routes to ALL that others store.
+const MAX_AMOUNTS: usize = 4096;
+/// Steps that UNDO goes back.
+const MAX_UNDO: usize = 100;
+/// Changes to the same thing that follow each other this closely are one step.
+const SAME_GESTURE: Duration = Duration::from_millis(700);
+/// How often an instance looks after itself.
+const TICK: Duration = Duration::from_millis(15);
 
 /// The name and version of a synth.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -39,19 +51,39 @@ pub struct SynthInfo {
 pub struct Studio {
     link: Arc<dyn Link>,
     automatic: bool,
+    problem: Option<Arc<str>>,
 }
 
 impl Studio {
     /// A studio on this link. Every instance looks after itself on a thread of its own.
     #[must_use]
     pub fn new(link: impl Link) -> Self {
-        Self { link: Arc::new(link), automatic: true }
+        Self::shared(Arc::new(link))
+    }
+
+    /// The same, on a link that others use as well.
+    #[must_use]
+    pub fn shared(link: Arc<dyn Link>) -> Self {
+        Self { link, automatic: true, problem: None }
     }
 
     /// A studio within this process, for tests: nothing happens until [`Panel::tick`] is called.
     #[must_use]
     pub fn loopback() -> Self {
-        Self { link: Arc::new(Loopback::default()), automatic: false }
+        Self::manual(Loopback::default())
+    }
+
+    /// The same, but nothing happens until [`Panel::tick`] is called. For tests.
+    #[must_use]
+    pub fn manual(link: impl Link) -> Self {
+        Self { automatic: false, ..Self::new(link) }
+    }
+
+    /// A studio of one, for when no link can be opened. The synth plays, and can still modulate itself. The page shows
+    /// the reason.
+    #[must_use]
+    pub fn offline(problem: &str) -> Self {
+        Self { problem: Some(problem.into()), ..Self::new(Loopback::default()) }
     }
 
     /// Adds an instance. `saved` is what [`Panel::save`] returned when the project was saved.
@@ -59,17 +91,12 @@ impl Studio {
     /// If the saved id belongs to an instance that is running, this is a copy of it: it gets an id of its own.
     #[must_use]
     pub fn join<M: Modulate>(&self, info: &SynthInfo, saved: Option<&str>) -> (Engine<M>, Panel) {
+        let text = saved;
         let saved = saved.and_then(Saved::parse);
-        let fresh = || loop {
-            let id = InstanceId::random();
-            if self.link.claim(id).is_ok() {
-                break id;
-            }
-        };
-        let (id, copied_from) = match &saved {
-            Some(s) if self.link.claim(s.id).is_ok() => (s.id, None),
-            Some(s) => (fresh(), Some(s.id)),
-            None => (fresh(), None),
+        let wanted = saved.as_ref().map(|s| s.id);
+        let (id, copied_from) = match self.claim(wanted) {
+            Ok(id) => (id, wanted.filter(|w| *w != id)),
+            Err(problem) => return Self::offline(&problem.to_string()).join(info, text),
         };
         let (mut routes, mut amounts, name) = saved.map_or_else(Default::default, |s| (s.routes, s.amounts, s.name));
         routes.truncate(MAX_ROUTES);
@@ -105,22 +132,37 @@ impl Studio {
             next_key: 0,
             signature: Vec::new(),
             waiting: Vec::new(),
+            status: Vec::new(),
+            history: Vec::new(),
         };
-        let inner = Arc::new(Inner { id, link: Arc::clone(&self.link), exchange, state: Mutex::new(state) });
-        let panel = Panel(inner);
-        panel.tick();
-        if self.automatic {
-            let instance = Arc::downgrade(&panel.0);
-            let watch = move || {
-                while let Some(inner) = instance.upgrade() {
-                    Panel(inner).tick();
-                    std::thread::sleep(Duration::from_millis(15));
+        let (link, problem) = (Arc::clone(&self.link), self.problem.clone());
+        let inner =
+            Arc::new(Inner { id, link, problem, exchange, stop: AtomicBool::new(false), state: Mutex::new(state) });
+        inner.tick();
+        let worker = self.automatic.then(|| {
+            let inner = Arc::clone(&inner);
+            let work = move || {
+                while !inner.stop.load(Relaxed) {
+                    inner.tick();
+                    std::thread::park_timeout(TICK);
                 }
             };
             // Without the thread the synth still plays, only its routes do not change.
-            drop(std::thread::Builder::new().name("xmod".into()).spawn(watch));
+            std::thread::Builder::new().name("xmod".into()).spawn(work).ok()
+        });
+        (engine, Panel(Arc::new(Owner { inner, worker: worker.flatten() })))
+    }
+
+    /// The id that the instance had before, or a new one if that is in use.
+    fn claim(&self, wanted: Option<InstanceId>) -> Result<InstanceId, LinkError> {
+        for id in wanted.into_iter().chain(std::iter::repeat_with(InstanceId::random)) {
+            match self.link.claim(id) {
+                Ok(()) => return Ok(id),
+                Err(ClaimError::Taken) => {}
+                Err(ClaimError::Broken(problem)) => return Err(problem),
+            }
         }
-        (engine, panel)
+        unreachable!("the iterator has no end")
     }
 
     fn free_name(&self, synth: &str) -> String {
@@ -150,12 +192,16 @@ impl fmt::Display for ConnectError {
 
 impl Error for ConnectError {}
 
-/// How one source of a route is doing at this synth.
+/// How one source of a route is doing at one synth.
 #[derive(Clone, PartialEq, Debug)]
 pub struct RouteStatus {
+    /// The route.
+    pub route: RouteId,
+    /// The synth that receives.
+    pub synth: InstanceId,
     /// The synth that sends.
     pub source: InstanceId,
-    /// The destination here.
+    /// The destination.
     pub dest: String,
     /// Is it working?
     pub state: RouteState,
@@ -171,7 +217,8 @@ struct Wire {
     route: RouteId,
     source: InstanceId,
     port: String,
-    serial: u64,
+    /// `None` while the lane does not exist.
+    lane: Option<u64>,
     dest: usize,
 }
 
@@ -201,6 +248,16 @@ struct Wired {
     leaving: Option<(u64, Instant)>,
 }
 
+/// A lane that this synth writes.
+struct Sent {
+    key: u64,
+    serial: u64,
+    place: Place,
+}
+
+/// When something was changed, where, and what takes it back.
+type Done = (Instant, InstanceId, Edit);
+
 struct State {
     name: String,
     synth: SynthInfo,
@@ -213,17 +270,22 @@ struct State {
     card: Option<Arc<Card>>,
     inputs: HashMap<Wire, Wired>,
     /// By index of the source.
-    outputs: BTreeMap<usize, (u64, Place)>,
+    outputs: BTreeMap<usize, Sent>,
     next_key: u64,
     signature: Vec<(u64, Option<Setting>)>,
     /// Lanes that do not exist yet.
-    waiting: Vec<(RouteId, InstanceId, usize)>,
+    waiting: Vec<(RouteId, InstanceId, usize, RouteState)>,
+    /// What the others were told.
+    status: Vec<RouteStatus>,
+    history: Vec<Done>,
 }
 
 struct Inner {
     id: InstanceId,
     link: Arc<dyn Link>,
+    problem: Option<Arc<str>>,
     exchange: Arc<Exchange>,
+    stop: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -233,21 +295,55 @@ impl Drop for Inner {
     }
 }
 
+impl Inner {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tick(&self) {
+        let mut state = self.state();
+        for edit in self.link.inbox(self.id) {
+            state.apply(self.id, edit);
+        }
+        state.update(self);
+    }
+}
+
+struct Owner {
+    inner: Arc<Inner>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.inner.stop.store(true, Relaxed);
+        if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
+            // The host may unload the plugin's code right after this.
+            drop(worker.join());
+        }
+    }
+}
+
 /// Belongs to the plugin and its editor. Clones are the same instance.
 ///
-/// The instance leaves the studio when the last clone is dropped.
+/// The instance leaves the studio when the last clone is dropped. By then its thread has ended.
 #[derive(Clone)]
-pub struct Panel(Arc<Inner>);
+pub struct Panel(Arc<Owner>);
 
 impl Panel {
+    fn inner(&self) -> &Inner {
+        &self.0.inner
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inner().state()
     }
 
     /// This instance's unique id.
     #[must_use]
     pub fn id(&self) -> InstanceId {
-        self.0.id
+        self.inner().id
     }
 
     /// The name the user sees.
@@ -262,7 +358,7 @@ impl Panel {
         let s = self.state();
         let saved = Saved {
             format: Saved::FORMAT,
-            id: self.0.id,
+            id: self.id(),
             name: s.name.clone(),
             routes: s.routes.clone(),
             amounts: s.amounts.clone(),
@@ -273,7 +369,7 @@ impl Panel {
     /// Every running instance with its ports and routes, this one included, sorted by name.
     #[must_use]
     pub fn instances(&self) -> Vec<Arc<Card>> {
-        let mut cards = self.0.link.cards();
+        let mut cards = self.inner().link.cards();
         cards.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
         cards
     }
@@ -302,8 +398,16 @@ impl Panel {
     /// If the route is not possible.
     pub fn put(&self, route: Route) -> Result<(), ConnectError> {
         let keeper = route.keeper().ok_or(ConnectError::AllToAll)?;
-        if !self.0.link.cards().iter().any(|c| c.id == keeper) {
+        let cards = self.inner().link.cards();
+        if !cards.iter().any(|c| c.id == keeper) {
             return Err(ConnectError::NotRunning);
+        }
+        let old = cards.iter().flat_map(|c| &c.routes).find(|r| r.id == route.id).cloned();
+        let moved = old.as_ref().and_then(Route::keeper).filter(|old| *old != keeper);
+        if let Some(old_keeper) = moved {
+            self.edit(old_keeper, Edit::Remove(route.id));
+        } else {
+            self.remember(keeper, old.map_or(Edit::Remove(route.id), Edit::Put), true);
         }
         self.edit(keeper, Edit::Put(route));
         Ok(())
@@ -311,63 +415,121 @@ impl Panel {
 
     /// Removes a route, wherever it is stored.
     pub fn remove(&self, route: RouteId) {
-        for card in self.0.link.cards().iter().filter(|c| c.routes.iter().any(|r| r.id == route)) {
-            self.edit(card.id, Edit::Remove(route));
+        for card in self.inner().link.cards() {
+            if let Some(old) = card.routes.iter().find(|r| r.id == route) {
+                self.remember(card.id, Edit::Put(old.clone()), false);
+                self.edit(card.id, Edit::Remove(route));
+            }
         }
     }
 
     /// Sets how much of a route to ALL reaches one synth. 1 is all of it, and it may be negative.
     pub fn set_amount(&self, synth: InstanceId, route: RouteId, amount: f32) {
+        let cards = self.inner().link.cards();
+        let old = cards.iter().find(|c| c.id == synth).and_then(|c| c.amounts.get(&route));
+        self.remember(synth, Edit::Amount(route, old.copied().unwrap_or(0.0)), true);
         self.edit(synth, Edit::Amount(route, amount));
     }
 
     /// Renames an instance.
     pub fn rename(&self, synth: InstanceId, name: &str) {
+        if let Some(card) = self.inner().link.cards().iter().find(|c| c.id == synth) {
+            self.remember(synth, Edit::Rename(card.name.clone()), false);
+        }
         self.edit(synth, Edit::Rename(name.to_owned()));
     }
 
-    /// Silences every route of the studio, or stops doing so.
-    pub fn mute_all(&self, mute: bool) {
-        self.state().mute_all = mute;
-        self.tick();
+    /// Takes back the last change that was made on this panel. `false` if there is none.
+    #[allow(clippy::must_use_candidate)]
+    pub fn undo(&self) -> bool {
+        let last = self.state().history.pop();
+        let done = last.is_some();
+        if let Some((_, synth, edit)) = last {
+            self.edit(synth, edit);
+        }
+        done
     }
 
-    /// How a route is doing at this synth. Empty if it does not end here.
+    /// Whether [`undo`](Self::undo) has anything to take back.
     #[must_use]
-    pub fn status(&self, route: RouteId) -> Vec<RouteStatus> {
-        let s = self.state();
-        let dest = |i: usize| s.dests[i].as_ref().map(|d| d.id.clone()).unwrap_or_default();
-        let wired = s.inputs.iter().filter(|(w, i)| w.route == route && i.leaving.is_none()).map(|(w, i)| {
-            let (state, delay, level) = i.meter.get();
-            RouteStatus { source: w.source, dest: dest(w.dest), state, delay, level }
-        });
-        let waiting = s.waiting.iter().filter(|w| w.0 == route).map(|w| RouteStatus {
-            source: w.1,
-            dest: dest(w.2),
-            state: RouteState::Waiting,
-            delay: 0,
-            level: 0.0,
-        });
-        wired.chain(waiting).collect()
+    pub fn can_undo(&self) -> bool {
+        !self.state().history.is_empty()
+    }
+
+    /// `gesture`: this may go on with the change before it, as when a slider is dragged.
+    fn remember(&self, synth: InstanceId, reverse: Edit, gesture: bool) {
+        let same = |a: &Edit, b: &Edit| match (a, b) {
+            (Edit::Put(a), Edit::Put(b)) => a.id == b.id,
+            (Edit::Amount(a, _), Edit::Amount(b, _)) => a == b,
+            _ => false,
+        };
+        let mut state = self.state();
+        if let Some((time, last_synth, last)) = state.history.last_mut()
+            && gesture
+            && *last_synth == synth
+            && same(last, &reverse)
+            && time.elapsed() < SAME_GESTURE
+        {
+            *time = Instant::now();
+            return;
+        }
+        if state.history.len() == MAX_UNDO {
+            state.history.remove(0);
+        }
+        state.history.push((Instant::now(), synth, reverse));
+    }
+
+    /// Silences every route of the studio, or stops doing so, no matter who silenced them.
+    pub fn mute_all(&self, mute: bool) {
+        let me = self.id();
+        self.edit(me, Edit::MuteAll(mute));
+        for card in self.inner().link.cards() {
+            if !mute && card.mute_all && card.id != me {
+                self.edit(card.id, Edit::MuteAll(false));
+            }
+        }
+    }
+
+    /// Are all routes silenced?
+    #[must_use]
+    pub fn is_muted(&self) -> bool {
+        self.inner().link.cards().iter().any(|c| c.mute_all)
+    }
+
+    /// How every route of the studio is doing.
+    #[must_use]
+    pub fn status(&self) -> Vec<RouteStatus> {
+        let me = self.id();
+        let mut all = self.state().status(me);
+        all.extend(self.inner().link.status().into_iter().filter(|s| s.synth != me));
+        all
+    }
+
+    /// Synths that are running but cannot take part, because one of the two needs an update.
+    #[must_use]
+    pub fn outdated(&self) -> Vec<Outdated> {
+        self.inner().link.outdated()
+    }
+
+    /// Why this synth is alone, if the link could not be opened.
+    #[must_use]
+    pub fn problem(&self) -> Option<&str> {
+        self.inner().problem.as_deref()
     }
 
     fn edit(&self, synth: InstanceId, edit: Edit) {
-        if synth == self.0.id {
+        if synth == self.id() {
             self.state().apply(synth, edit);
             self.tick();
         } else {
-            self.0.link.post(synth, edit);
+            self.inner().link.post(self.id(), synth, edit);
         }
     }
 
     /// Does the background work once: takes edits, looks for the others, opens and closes lanes. Only needed with
     /// [`Studio::loopback`]. Never call it on the audio thread.
     pub fn tick(&self) {
-        let mut state = self.state();
-        for edit in self.0.link.inbox(self.0.id) {
-            state.apply(self.0.id, edit);
-        }
-        state.update(&self.0);
+        self.inner().tick();
     }
 }
 
@@ -384,17 +546,29 @@ impl State {
                 }
             }
             Edit::Remove(route) => self.routes.retain(|r| r.id != route),
-            Edit::Amount(route, amount) if amount.is_finite() && self.amounts.len() < 4096 => {
+            Edit::Amount(route, amount) if amount.is_finite() && self.amounts.len() < MAX_AMOUNTS => {
                 self.amounts.insert(route, amount.clamp(-1.0, 1.0));
             }
             Edit::Put(_) | Edit::Amount(..) => {}
+            Edit::MuteAll(mute) => self.mute_all = mute,
             Edit::Rename(name) => {
-                let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect();
-                if !name.trim().is_empty() {
-                    name.trim().clone_into(&mut self.name);
+                let name = plain_name(&name);
+                if !name.is_empty() {
+                    self.name = name;
                 }
             }
         }
+    }
+
+    fn status(&self, me: InstanceId) -> Vec<RouteStatus> {
+        let status = |route, source, dest: usize, (state, delay, level)| {
+            let dest = self.dests[dest].as_ref().map(|d| d.id.clone()).unwrap_or_default();
+            RouteStatus { route, synth: me, source, dest, state, delay, level }
+        };
+        let wired = self.inputs.iter().filter(|(_, i)| i.leaving.is_none());
+        let wired = wired.map(|(w, i)| status(w.route, w.source, w.dest, i.meter.get()));
+        let waiting = self.waiting.iter().map(|w| status(w.0, w.1, w.2, (w.3, 0, 0.0)));
+        wired.chain(waiting).collect()
     }
 
     fn key(&mut self) -> u64 {
@@ -413,6 +587,7 @@ impl State {
             routes: self.routes.clone(),
             amounts: self.amounts.clone(),
             listens: Vec::new(),
+            lanes: Vec::new(),
             lanes_full: false,
             mute_all: self.mute_all,
         }
@@ -421,7 +596,12 @@ impl State {
     fn update(&mut self, inner: &Inner) {
         let mut card = self.make_card(inner.id);
         let mut cards: Vec<Arc<Card>> = inner.link.cards().into_iter().filter(|c| c.id != inner.id).collect();
-        cards.push(Arc::new(card.clone()));
+        let mut own = card.clone();
+        if let Some(last) = &self.card {
+            own.lanes.clone_from(&last.lanes);
+            own.lanes_full = last.lanes_full;
+        }
+        cards.push(Arc::new(own));
         cards.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
 
         let desired = self.desired(inner, &cards);
@@ -435,14 +615,19 @@ impl State {
             self.card = Some(Arc::clone(&card));
             inner.link.publish(card);
         }
+        let status = self.status(inner.id);
+        if self.status != status {
+            inner.link.publish_status(inner.id, &status);
+            self.status = status;
+        }
     }
 
-    /// Every lane that should move a destination of this synth. The serial is 0 while the lane does not exist.
-    fn desired(&mut self, inner: &Inner, cards: &[Arc<Card>]) -> Vec<(Wire, Setting)> {
+    /// Every lane that should move a destination of this synth. The state is for those whose lane does not exist yet.
+    fn desired(&mut self, inner: &Inner, cards: &[Arc<Card>]) -> Vec<(Wire, Setting, RouteState)> {
         let me = inner.id;
         let silent = cards.iter().any(|c| c.mute_all);
         let mut wires = Vec::new();
-        for (keeper, route) in cards.iter().flat_map(|c| c.routes.iter().map(move |r| (c.id, r))) {
+        for (keeper, route) in cards.iter().flat_map(|c| c.routes.iter().take(MAX_ROUTES).map(move |r| (c.id, r))) {
             let is_mine: Box<dyn Fn(&DestCard) -> bool> = match &route.to {
                 To::Port { instance, port } if *instance == me && keeper == me => Box::new(move |d| d.id == *port),
                 To::All(role) => Box::new(move |d| d.role == Some(*role)),
@@ -458,37 +643,47 @@ impl State {
                 extra_ms = rank as f32 * route.spread_ms;
                 amount = match self.amounts.get(&route.id) {
                     Some(amount) => *amount,
-                    None if route.new_synths_join => *self.amounts.entry(route.id).or_insert(1.0),
+                    None if route.new_synths_join && self.amounts.len() < MAX_AMOUNTS => {
+                        *self.amounts.entry(route.id).or_insert(1.0)
+                    }
                     None => 0.0,
                 };
+                amount = crate::math::sane(amount);
             }
             if amount == 0.0 {
                 continue;
             }
-            let sources: Vec<(InstanceId, &SourceCard)> = match &route.from {
+            let sources: Vec<(&Card, &SourceCard)> = match &route.from {
                 From::Port { instance, port } => {
                     let card = cards.iter().filter(|c| c.id == *instance);
-                    card.filter_map(|c| Some((c.id, c.sources.iter().find(|s| s.id == *port)?))).collect()
+                    card.filter_map(|c| Some((&**c, c.sources.iter().find(|s| s.id == *port)?))).collect()
                 }
                 From::All(role) => {
                     let others = cards.iter().filter(|c| c.id != me);
-                    others.filter_map(|c| Some((c.id, c.sources.iter().find(|s| s.role == Some(*role))?))).collect()
+                    others.filter_map(|c| Some((&**c, c.sources.iter().find(|s| s.role == Some(*role))?))).collect()
                 }
             };
             let dests = self.dests.iter().enumerate().filter_map(|(i, d)| Some((i, d.as_ref()?)));
             for (dest, info) in dests.filter(|(_, d)| is_mine(d)) {
-                for (source, card) in &sources {
+                for (synth, source) in &sources {
                     let gain = if silent || route.muted { 0.0 } else { route.depth * amount };
                     let setting = Setting {
-                        gain: gain.clamp(-info.max_depth, info.max_depth),
+                        gain: crate::math::sane(gain).clamp(-info.max_depth, info.max_depth),
                         curve: route.curve,
-                        bipolar: card.bipolar,
-                        control: card.rate == Rate::Control,
+                        bipolar: source.bipolar,
+                        control: source.rate == Rate::Control,
                         extra_ms,
                     };
-                    let serial = inner.link.lane_serial(*source, &card.id).unwrap_or(0);
-                    let wire = Wire { route: route.id, source: *source, port: card.id.clone(), serial, dest };
-                    wires.push((wire, setting));
+                    let lane = synth.lanes.iter().find(|(port, _)| *port == source.id);
+                    let wire = Wire {
+                        route: route.id,
+                        source: synth.id,
+                        port: source.id.clone(),
+                        lane: lane.map(|l| l.1),
+                        dest,
+                    };
+                    let state = if synth.lanes_full { RouteState::NoLane } else { RouteState::Waiting };
+                    wires.push((wire, setting, state));
                 }
             }
         }
@@ -497,14 +692,14 @@ impl State {
     }
 
     /// Compares what is wired with what should be. Returns whether a new plan is needed.
-    fn settle_inputs(&mut self, inner: &Inner, desired: Vec<(Wire, Setting)>, card: &mut Card) -> bool {
+    fn settle_inputs(&mut self, inner: &Inner, desired: Vec<(Wire, Setting, RouteState)>, card: &mut Card) -> bool {
         let mut listens = BTreeSet::new();
         let mut present = BTreeSet::new();
         self.waiting.clear();
-        for (wire, setting) in desired {
+        for (wire, setting, state) in desired {
             listens.insert((wire.source, wire.port.clone()));
-            if wire.serial == 0 {
-                self.waiting.push((wire.route, wire.source, wire.dest));
+            if wire.lane.is_none() {
+                self.waiting.push((wire.route, wire.source, wire.dest, state));
                 continue;
             }
             let key = if let Some(wired) = self.inputs.get_mut(&wire) {
@@ -566,13 +761,16 @@ impl State {
                 break;
             }
             let Some(info) = &self.sources[source] else { continue };
-            if let Ok(writer) = inner.link.create_lane(inner.id, &info.id, info.rate) {
+            let serial = RouteId::random().0;
+            if let Ok(writer) = inner.link.create_lane(inner.id, serial, info.rate) {
                 let key = self.key();
                 new.insert(key, Publisher::new(writer));
-                self.outputs.insert(source, (key, Place::New));
+                self.outputs.insert(source, Sent { key, serial, place: Place::New });
                 changed = true;
             }
         }
+        let id = |source: usize| self.sources[source].as_ref().map(|s| s.id.clone());
+        card.lanes = self.outputs.iter().filter_map(|(source, sent)| Some((id(*source)?, sent.serial))).collect();
         (new, changed)
     }
 
@@ -589,7 +787,7 @@ impl State {
             publishers.extend(plan.outputs.into_iter().filter_map(|o| Some((o.key, o.publisher?))));
         } else {
             let places = self.inputs.values_mut().map(|w| &mut w.place);
-            for place in places.chain(self.outputs.values_mut().map(|o| &mut o.1)) {
+            for place in places.chain(self.outputs.values_mut().map(|o| &mut o.place)) {
                 if *place == Place::Sent {
                     *place = Place::Engine;
                 }
@@ -601,7 +799,7 @@ impl State {
             let line = match wired.place {
                 Place::Engine => None,
                 Place::Sent => readers.remove(&wired.key),
-                Place::New => inner.link.open_lane(wire.source, &wire.port).map(Line::new),
+                Place::New => wire.lane.and_then(|lane| inner.link.open_lane(wire.source, lane)).map(Line::new),
             };
             if line.is_none() && wired.place != Place::Engine {
                 lost.push(wire.clone());
@@ -628,7 +826,7 @@ impl State {
         for wire in lost {
             self.inputs.remove(&wire);
         }
-        for (source, (key, place)) in &mut self.outputs {
+        for (source, Sent { key, place, .. }) in &mut self.outputs {
             let publisher = if *place == Place::Engine { None } else { publishers.remove(key) };
             if *place == Place::New {
                 *place = Place::Sent;

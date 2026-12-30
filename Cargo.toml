@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/xmod", "examples/native", "examples/firmware"]
+members = ["crates/xmod", "crates/xmod-link", "examples/native", "examples/firmware"]
 exclude = ["spikes/link"]
 
 [workspace.package]

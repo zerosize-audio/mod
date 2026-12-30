@@ -2,7 +2,7 @@
 
 use std::{error::Error, sync::Arc};
 
-use crate::{Card, Edit, InstanceId, Rate};
+use crate::{Card, Edit, InstanceId, Rate, RouteStatus};
 
 /// Samples in a [`Chunk`].
 pub const CHUNK: usize = 128;
@@ -46,6 +46,19 @@ pub struct Head {
     pub trail: u32,
 }
 
+impl Head {
+    /// Another process may write anything. Numbers this far out would overflow later on.
+    pub(crate) fn is_plausible(&self) -> bool {
+        const FAR: f64 = 1e15;
+        let near = |x: f64| x.is_finite() && x.abs() < FAR;
+        near(self.stream)
+            && near(self.song)
+            && (1.0..1e7).contains(&self.rate)
+            && self.trail < 1 << 20
+            && [self.start, self.end].iter().all(|x| x.unsigned_abs() < 1 << 50)
+    }
+}
+
 /// Writes a lane. Called on the audio thread: must not block or allocate.
 pub trait LaneWriter: Send {
     /// Stores a chunk in its slot.
@@ -62,9 +75,27 @@ pub trait LaneReader: Send {
     fn head(&mut self) -> Option<Head>;
 }
 
-/// The id is used by an instance that is running.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Taken;
+/// Why an instance could not get its id.
+#[derive(Debug)]
+pub enum ClaimError {
+    /// It is used by an instance that is running.
+    Taken,
+    /// The link does not work.
+    Broken(LinkError),
+}
+
+/// A synth that XMOD can see but not reach, because it was built with another version.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Outdated {
+    /// Name the user sees.
+    pub name: String,
+    /// The synth.
+    pub synth: String,
+    /// Its version.
+    pub version: String,
+    /// It has the older link of the two, so it is the one to update.
+    pub is_older: bool,
+}
 
 /// Why a link could not do something.
 pub type LinkError = Box<dyn Error + Send + Sync>;
@@ -75,8 +106,8 @@ pub trait Link: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// [`Taken`] if another instance has it.
-    fn claim(&self, id: InstanceId) -> Result<(), Taken>;
+    /// If another instance has it, or if the link does not work.
+    fn claim(&self, id: InstanceId) -> Result<(), ClaimError>;
     /// Gives the id back and forgets the instance.
     fn leave(&self, id: InstanceId);
     /// Shows this card to the others.
@@ -84,17 +115,23 @@ pub trait Link: Send + Sync + 'static {
     /// The cards of all running instances, the caller's included.
     fn cards(&self) -> Vec<Arc<Card>>;
     /// Asks another instance for a change.
-    fn post(&self, to: InstanceId, edit: Edit);
+    fn post(&self, from: InstanceId, to: InstanceId, edit: Edit);
     /// Takes the changes others have asked for.
     fn inbox(&self, id: InstanceId) -> Vec<Edit>;
-    /// Opens a lane for writing. It exists until the writer is dropped.
+    /// Shows the others how the routes that end at this instance are doing.
+    fn publish_status(&self, id: InstanceId, status: &[RouteStatus]);
+    /// How all routes are doing, the caller's own included.
+    fn status(&self) -> Vec<RouteStatus>;
+    /// Synths that are running but speak another version of this link.
+    fn outdated(&self) -> Vec<Outdated> {
+        Vec::new()
+    }
+    /// Opens a lane for writing. `serial` is random. The lane exists until the writer is dropped.
     ///
     /// # Errors
     ///
     /// If the memory cannot be created.
-    fn create_lane(&self, id: InstanceId, port: &str, rate: Rate) -> Result<Box<dyn LaneWriter>, LinkError>;
-    /// A number that changes whenever the lane is created anew. `None` if there is no such lane.
-    fn lane_serial(&self, id: InstanceId, port: &str) -> Option<u64>;
+    fn create_lane(&self, id: InstanceId, serial: u64, rate: Rate) -> Result<Box<dyn LaneWriter>, LinkError>;
     /// Opens a lane for reading.
-    fn open_lane(&self, id: InstanceId, port: &str) -> Option<Box<dyn LaneReader>>;
+    fn open_lane(&self, id: InstanceId, serial: u64) -> Option<Box<dyn LaneReader>>;
 }

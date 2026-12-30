@@ -54,9 +54,16 @@ pub fn soft_limit(x: f32, limit: f32) -> f32 {
     (limit * (0.5 + 0.5 * over / (over + 0.5))).copysign(x)
 }
 
-/// Samples from another plugin may be anything. What is not a number becomes silence.
+/// What is not a number becomes 0.
 pub(crate) fn sane(x: f32) -> f32 {
     if x.is_finite() { x } else { 0.0 }
+}
+
+/// Samples from another plugin may be anything. Sources stay within ±1, audio may be louder; anything far beyond that
+/// would overflow in a curve or a sum.
+pub(crate) fn sane_sample(x: f32) -> f32 {
+    const LOUDEST: f32 = 64.0;
+    sane(x).clamp(-LOUDEST, LOUDEST)
 }
 
 /// Moves to a new value in a straight line.
