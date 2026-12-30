@@ -19,11 +19,11 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join("xmod test").join(RouteId::random().to_string())
 }
 
-/// How many synths have memory in the folder, dead ones too.
-fn nodes(folder: &Path) -> usize {
-    let layouts = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path().join("nodes"));
-    let files = layouts.filter_map(|nodes| std::fs::read_dir(nodes).ok()).flatten();
-    files.filter(|file| file.as_ref().is_ok_and(|f| f.path().extension().is_some_and(|x| x == "node_monitor"))).count()
+/// How many boards and lanes there are, those of dead synths too.
+fn boards(folder: &Path) -> usize {
+    let layouts = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path().join("blackboards"));
+    let files = layouts.filter_map(|boards| std::fs::read_dir(boards).ok()).flatten().flatten();
+    files.filter(|file| file.path().extension().is_some_and(|x| x == "blackboard_data")).count()
 }
 
 /// Two instances of one plugin, in the folder that real plugins use.
@@ -218,10 +218,11 @@ fn a_crash_frees_the_id_and_the_project_reconnects() {
     again.ask("send half");
     b.expect("heard", "0.25");
 
-    // What the two dead ones left behind goes too.
+    // The memory of the two dead ones is freed. What stays is a board for each living one, and a lane.
+    // (A few empty files may stay as well: iceoryx2 overlooks a tag that it was just writing.)
     let started = Instant::now();
-    while nodes(&folder) != 2 {
-        assert!(started.elapsed().as_secs() < 20, "{} instead of 2", nodes(&folder));
+    while boards(&folder) != 3 {
+        assert!(started.elapsed().as_secs() < 20, "{} instead of 3", boards(&folder));
         std::thread::sleep(Duration::from_millis(50));
     }
 }
