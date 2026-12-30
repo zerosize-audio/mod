@@ -103,6 +103,8 @@ impl<M: Modulate> Engine<M> {
 
     /// Allocates everything. Call it when the host sets the sample rate and buffer size, before rendering.
     ///
+    /// The keys that were held count as released, since a host that stops audio may never send their note-offs.
+    ///
     /// # Panics
     ///
     /// If a rate is not positive or a buffer is empty.
@@ -135,7 +137,9 @@ impl<M: Modulate> Engine<M> {
 
     /// Renders one block of engine frames.
     ///
-    /// `notes` are in order of time. `macros` are the plugin's four macro parameters, from 0 to 1. Without routes the synth renders exactly as it
+    /// `notes` are in order of time. They are only for the SDK's own sources, such as the gate, and for [`Fold::Newest`](crate::Fold::Newest):
+    /// the synth starts and stops its notes itself. A plugin that cuts the host's buffer at each note passes the note with
+    /// the block that begins with it. The block may be empty. `macros` are the plugin's four macro parameters, from 0 to 1. Without routes the synth renders exactly as it
     /// would alone. Before [`prepare`](Self::prepare) nothing is modulated.
     ///
     /// # Panics
@@ -150,6 +154,13 @@ impl<M: Modulate> Engine<M> {
             }
             return;
         };
+        if left.is_empty() {
+            for note in notes {
+                self.buffers.note(note);
+                self.builtins.note(note);
+            }
+            return;
+        }
         let length = left.len();
         let blocks = left.chunks_mut(format.engine_buffer).zip(right.chunks_mut(format.engine_buffer));
         for (i, (left, right)) in blocks.enumerate() {
@@ -176,9 +187,7 @@ impl<M: Modulate> Engine<M> {
         self.exchange.adopt(&mut self.plan);
         self.exchange.clock.store((clock.tempo as f32 * if clock.playing { 1.0 } else { -1.0 }).to_bits(), Relaxed);
         for note in notes {
-            if let Note::On { key, channel, .. } = *note {
-                self.buffers.note_on(key, channel);
-            }
+            self.buffers.note(note);
         }
         let frames = left.len();
         let mut now = Now {

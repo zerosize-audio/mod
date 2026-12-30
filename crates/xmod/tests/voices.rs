@@ -57,6 +57,8 @@ impl Modulate for Synth {
     }
 }
 
+const FORMAT: Format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 64, engine_buffer: 64 };
+
 /// Two synths; the second hears one source of the first.
 struct Test {
     synths: [Synth; 2],
@@ -68,11 +70,10 @@ struct Test {
 impl Test {
     fn new(source: &str) -> Self {
         let studio = Studio::loopback();
-        let format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 64, engine_buffer: 64 };
         let info = SynthInfo { name: "S", version: "1" };
         let [(mut a, one), (mut b, two)] = [studio.join(&info, None), studio.join(&info, None)];
-        a.prepare(format);
-        b.prepare(format);
+        a.prepare(FORMAT);
+        b.prepare(FORMAT);
         let from = Address { instance: one.id(), port: source.into() };
         two.connect(from, Address { instance: two.id(), port: "in".into() }, 1.0).unwrap();
         for _ in 0..4 {
@@ -149,6 +150,19 @@ fn every_synth_has_these_sources() {
     assert_eq!(gate.hear(&[on(60), on(64)], [0.0; 4]), 1.0);
     assert_eq!(gate.hear(&[off(60)], [0.0; 4]), 1.0);
     assert_eq!(gate.hear(&[off(64)], [0.0; 4]), 0.0);
+    // Notes that come with no frames, from a plugin that cuts its buffer at each note.
+    let clock = Clock { song: 0.0, playing: false, tempo: 120.0 };
+    let alone = |test: &mut Test, note| {
+        test.engines[0].render(&mut test.synths[0], clock, &[note], [0.0; 4], [&mut [], &mut []]);
+    };
+    alone(&mut gate, on(60));
+    assert_eq!(gate.hear(&[], [0.0; 4]), 1.0);
+    alone(&mut gate, off(60));
+    assert_eq!(gate.hear(&[], [0.0; 4]), 0.0);
+    // The host stops audio while a key is down, and never sends its end.
+    assert_eq!(gate.hear(&[on(60)], [0.0; 4]), 1.0);
+    gate.engines[0].prepare(FORMAT);
+    assert_eq!(gate.hear(&[], [0.0; 4]), 0.0);
     assert_eq!(Test::new("xmod.velocity").hear(&[on(60)], [0.0; 4]), 0.8);
     assert_eq!(Test::new("xmod.note").hear(&[on(72)], [0.0; 4]), 0.2);
     let mut macros = Test::new("xmod.macro3");

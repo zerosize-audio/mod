@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use crate::{Fold, Modulate, Ports, SourceInfo, Voice};
+use crate::{Fold, Modulate, Note, Ports, SourceInfo, Voice};
 
 /// Which voice a source with [`Fold::Newest`] follows.
 #[derive(Clone, Copy, Default, Debug)]
@@ -45,6 +45,12 @@ impl Buffers {
     pub(crate) fn note_on(&mut self, key: u8, channel: u8) {
         self.newest = Some((key, channel));
         self.follow.iter_mut().for_each(|f| f.settled = false);
+    }
+
+    pub(crate) fn note(&mut self, note: &Note) {
+        if let Note::On { key, channel, .. } = *note {
+            self.note_on(key, channel);
+        }
     }
 
     /// Lets the synth render one block. `routed`, `dests` and `wanted` are already set.

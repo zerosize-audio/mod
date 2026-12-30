@@ -44,6 +44,7 @@ impl Builtins {
     pub(crate) fn prepare(&mut self, rate: f64) {
         let per_frame = |ms: f64| (-1000.0 / (ms * rate)).exp() as f32;
         (self.attack, self.release) = (per_frame(2.0), per_frame(150.0));
+        self.held = [0; 16];
     }
 
     /// Fills the taps that are wanted. Notes must be processed even if nobody listens.
@@ -75,21 +76,25 @@ impl Builtins {
             let frame = (note.frame() as usize).saturating_sub(first).clamp(done, frames);
             self.hold(taps, wanted, done..frame);
             done = frame;
-            match *note {
-                Note::On { key, channel, velocity, .. } => {
-                    self.held[usize::from(channel & 15)] |= 1 << (key & 127);
-                    self.velocity = velocity;
-                    // One octave is a fifth of the range, so a depth of 60 semitones follows the keyboard.
-                    self.note = (f32::from(key) - 60.0) / 60.0;
-                }
-                Note::Off { key, channel, .. } => self.held[usize::from(channel & 15)] &= !(1 << (key & 127)),
-            }
+            self.note(note);
         }
         self.hold(taps, wanted, done..frames);
         for (i, value) in macros.into_iter().enumerate() {
             if wanted[MACROS + i] {
                 taps[MACROS + i][..frames].fill(value);
             }
+        }
+    }
+
+    pub(crate) fn note(&mut self, note: &Note) {
+        match *note {
+            Note::On { key, channel, velocity, .. } => {
+                self.held[usize::from(channel & 15)] |= 1 << (key & 127);
+                self.velocity = velocity;
+                // One octave is a fifth of the range, so a depth of 60 semitones follows the keyboard.
+                self.note = (f32::from(key) - 60.0) / 60.0;
+            }
+            Note::Off { key, channel, .. } => self.held[usize::from(channel & 15)] &= !(1 << (key & 127)),
         }
     }
 

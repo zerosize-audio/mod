@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ModBlock;
 
-/// The permanent name of a port. Projects store it, so it must never change.
+/// The permanent name of a port, unlike that of any other source or destination of the synth. Projects store it, so it must never change.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct PortId(pub &'static str);
 
@@ -31,7 +31,8 @@ pub enum Scope {
 pub enum Fold {
     /// The voice that plays the newest note. For LFOs and envelopes.
     Newest,
-    /// All voices added up. For oscillators.
+    /// All voices added up. For oscillators. Taken before the voice's envelope, they are always at full level, but
+    /// voices that start or end click in the other synth. Taken after it, they do not.
     Sum,
 }
 
@@ -208,6 +209,7 @@ pub trait Modulate: Sized + 'static {
     fn inventory(&self) -> Vec<String>;
 
     /// Renders [`block.frames()`](ModBlock::frames) frames at the engine's rate. Reads offsets from `block`, and gives
-    /// it the sources that somebody [wants](ModBlock::wanted).
+    /// it the sources that somebody [wants](ModBlock::wanted). The output holds whatever the plugin passed to
+    /// [`Engine::render`](crate::Engine::render), so a synth that adds its voices to it clears it first.
     fn render(&mut self, block: &mut ModBlock<'_, Self>, out: [&mut [f32]; 2]);
 }

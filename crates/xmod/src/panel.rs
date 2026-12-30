@@ -87,6 +87,9 @@ impl Studio {
     /// Adds an instance. `saved` is what [`Panel::save`] returned when the project was saved.
     ///
     /// If the saved id belongs to an instance that is running, this is a copy of it: it gets an id of its own.
+    ///
+    /// Call it when the host sets up audio, not when it creates the plugin: hosts also create plugins just to look at them,
+    /// and other synths would see those.
     #[must_use]
     pub fn join<M: Modulate>(&self, info: &SynthInfo, saved: Option<&str>) -> (Engine<M>, Panel) {
         let text = saved;
@@ -355,7 +358,8 @@ impl Panel {
 
     /// Goes back to an earlier saved state of this same instance, as a host does for undo or for one of its own presets.
     ///
-    /// Returns `false` and changes nothing if `saved` belongs to another instance. Then [join](Studio::join) again with it.
+    /// Returns `false` and changes nothing if `saved` belongs to another instance or cannot be read. Then
+    /// [join](Studio::join) again with it. A text that cannot be read gives a new instance without routes.
     #[must_use = "a state of another instance needs a new `join`"]
     pub fn restore(&self, saved: &str) -> bool {
         let Some(Saved { format: _, id, name, mut routes }) = Saved::parse(saved).filter(|s| s.id == self.id()) else {
@@ -533,7 +537,7 @@ impl Panel {
     }
 
     /// Does the background work once: takes edits, looks for the others, opens and closes lanes. Only needed with
-    /// [`Studio::loopback`]. Never call it on the audio thread.
+    /// [`Studio::loopback`] and [`Studio::manual`]. Never call it on the audio thread.
     pub fn tick(&self) {
         self.inner().tick();
     }
