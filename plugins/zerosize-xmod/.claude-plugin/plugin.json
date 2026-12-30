@@ -1,0 +1,8 @@
+{
+  "name": "zerosize-xmod",
+  "version": "0.1.0",
+  "description": "Adds XMOD to a Rust audio plugin: modulation between all synths that are running",
+  "author": { "name": "Zerosize Audio" },
+  "repository": "https://github.com/zerosize-audio/mod",
+  "license": "MIT OR Apache-2.0"
+}

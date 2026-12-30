@@ -23,6 +23,17 @@
 #[doc = include_str!("../../../README.md")]
 struct Readme;
 
+/// Compiles the examples in the skill.
+#[cfg(doctest)]
+mod skill {
+    #[doc = include_str!("../../../plugins/zerosize-xmod/skills/xmod-integrate/references/native.md")]
+    struct Native;
+    #[doc = include_str!("../../../plugins/zerosize-xmod/skills/xmod-integrate/references/timing.md")]
+    struct Timing;
+    #[doc = include_str!("../../../plugins/zerosize-xmod/skills/xmod-integrate/references/page.md")]
+    struct Page;
+}
+
 mod grid;
 mod routes;
 mod words;

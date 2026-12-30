@@ -5,11 +5,10 @@ shows the sources and destinations of every synth running, and connects any of t
 
 ![The XMOD page](docs/xmod.png)
 
-**Status: the SDK works between processes, and the XMOD page is drawn.** Both are tested with invented synths only: no
-Zerosize synth uses the SDK yet, it has not run in a real host, and the skill does not exist. The project is
-`zerosize-xmod`; the repository is `mod`.
+**Status: the first synth has it.** [Heliosyn](https://github.com/zerosize-audio/heliosyn) uses the SDK on its branch `xmod`,
+which is not released. Nobody has played it in a real host yet. The project is `zerosize-xmod`; the repository is `mod`.
 
-It will ship as two things: the crates, and a **skill** that teaches a coding agent to add XMOD to any Rust plugin.
+It ships as two things: the crates, and a **skill** that teaches a coding agent to add XMOD to any Rust plugin.
 
 ## Try it
 
@@ -20,7 +19,18 @@ the LFO of each one moves the other's filter.
 cargo run -p zerosize-xmod-link --example studio
 ```
 
-## Add it to a synth
+## Add it to a synth with Claude Code
+
+Install the skill, then ask for XMOD in the synth's repository:
+
+```
+/plugin install zerosize-xmod --marketplace zerosize-audio/mod
+```
+
+It goes from a survey of the synth to a proof that nothing changed for people who use no routes. This is a draft from the first
+integration. It does not cover synths that run original firmware with hidden signals yet.
+
+## Add it to a synth by hand
 
 ```toml
 [dependencies]
@@ -64,7 +74,8 @@ fn tab(xmod: &mut Xmod, ui: &mut egui::Ui, content: egui::Rect) {
 
 3. **Call the conformance tests** in the synth's CI, as
    [examples/native](examples/native/tests/conformance.rs) does. They find a parameter without a port, a source that sends
-   nothing, a destination that does nothing, a changed id, and output that changed although nothing is connected.
+   nothing, a destination that does nothing, a changed id, output that changed although nothing is connected, and a synth that breaks in
+   a feedback loop.
 
 A build needs Rust 1.89 and libclang. The interface is documented in the code: `cargo doc --open --no-deps`.
 
@@ -73,6 +84,7 @@ A build needs Rust 1.89 and libclang. The interface is documented in the code: `
 - [crates/xmod](crates/xmod): the core crate, with the trait `Modulate`
 - [crates/xmod-link](crates/xmod-link): the shared memory between running synths
 - [crates/xmod-ui](crates/xmod-ui): the XMOD page
+- [plugins/zerosize-xmod](plugins/zerosize-xmod): the skill
 - [examples/native](examples/native), [examples/firmware](examples/firmware): two small instruments that use it
 - [spikes/link](spikes/link): the tested spike of the shared-memory link
 - [docs/develop.md](docs/develop.md): how to build, test and change the SDK

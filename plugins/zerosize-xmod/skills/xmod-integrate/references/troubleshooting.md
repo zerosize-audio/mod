@@ -1,0 +1,20 @@
+# Symptom, cause, fix
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `zerosize-ui` items not found while building `zerosize-xmod-ui` | The plugin's lock file has an older kit | `cargo update -p zerosize-ui` |
+| The page has the wrong colours | Two copies of `zerosize-ui` in the build, one by `rev` | Use `branch = "main"` everywhere; `cargo tree -d` shows the copies |
+| Build fails in `bindgen` | No libclang | `libclang-dev` on Debian and Ubuntu, LLVM on Windows; also in CI |
+| Conformance: "is declared as a destination, but moving it changes nothing" | Usually the test patch: the level of that oscillator is 0, the slot is not connected, or its source is silent | Make the patch use it. If it does, the hook is in the wrong place, or behind a shortcut |
+| Conformance: "publishes nothing" | The signal is computed only on demand | Compute it when `block.wanted(source)` |
+| Conformance: "listening to the sources changes the output" | The on-demand switch also changes the sound path | Separate "someone listens" from "the patch uses it" |
+| Conformance: "does not render the same twice" | A generator without a fixed seed, or state shared between instances | Seed it in the test |
+| Without routes, a few samples differ in the last bit | An offset was added in another order, or a multiplication by 1 became `mul_add` | Keep the old expression, and add the offset last. Take the old path if the offset is 0 |
+| Conformance: "a feedback loop that starts at …" or "after a feedback loop, the synth stays silent" | A state in the synth became infinite or NaN at full depth | See "Loops" in `timing.md` |
+| An envelope or LFO source jumps between voices | `tap` with `None` for each voice adds them up | Name the voice, or send one voice only |
+| The synth appears twice in the studio | A `Panel` clone is left over: in the editor, or the old seat was not dropped before the new `join` | See `templates/seat.rs` and `page.md` |
+| A project opens without its routes | The host gave the state after audio was set up, and nobody called `prepare` again | Call it after `load` |
+| Undo in the host makes the synth a new one | `join` was called again for the same id while it was still in use | `Panel::restore` first; it returns `false` only for another synth's state |
+| A plugin scan starts threads or makes folders | `join` in the constructor | Join when the host sets up audio |
+| Routes wobble or drop out after a loop | `song` is the time of the output, not of the input | See `timing.md` |
+| A test for allocations fails now and then | The test counts all threads, and the test runner allocates too | Count per thread |

@@ -1,0 +1,12 @@
+{
+  "name": "zerosize-audio",
+  "description": "Tools for working on Zerosize Audio plugins",
+  "owner": { "name": "Zerosize Audio" },
+  "plugins": [
+    {
+      "name": "zerosize-xmod",
+      "source": "./plugins/zerosize-xmod",
+      "description": "Adds XMOD to a Rust audio plugin: modulation between all synths that are running"
+    }
+  ]
+}

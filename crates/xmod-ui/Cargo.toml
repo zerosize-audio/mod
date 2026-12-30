@@ -16,8 +16,11 @@ zerosize-ui = { git = "https://github.com/zerosize-audio/ui.git", branch = "main
 
 [dev-dependencies]
 png = "0.17"
-# For the example in the README.
+# For the examples in the README and the skill.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 zerosize-xmod-link.workspace = true
+example-native = { path = "../../examples/native" }
 
 [lints]
 workspace = true
