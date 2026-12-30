@@ -9,7 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use iceoryx2::{node::Node, prelude::*};
+use iceoryx2::{
+    identifiers::UniqueNodeId,
+    node::{DeadNodeView, Node, NodeState, NodeView},
+    prelude::*,
+};
 use zerosize_xmod::{
     Card, Edit, InstanceId, Rate, RouteId, RouteState, RouteStatus,
     link::{ClaimError, LaneReader, LaneWriter, Link, LinkError, Outdated},
@@ -59,6 +63,8 @@ struct State {
     cleaned: Instant,
     /// How many more times to free what dead synths have left behind.
     tries: u32,
+    /// The nodes that looked dead the last time.
+    dead: Vec<UniqueNodeId>,
 }
 
 /// Connects the synths that use the same folder.
@@ -97,7 +103,8 @@ impl Shared {
             outdated: Vec::new(),
             looked: None,
             cleaned: Instant::now(),
-            tries: if free_dead(&node) { 0 } else { TRIES },
+            tries: TRIES,
+            dead: Vec::new(),
         };
         drop(register.clean());
         Ok(Self { layout, register, state: Mutex::new(state), node })
@@ -120,7 +127,8 @@ impl Shared {
                 state.tries = TRIES;
             }
             if state.tries > 0 {
-                state.tries = if free_dead(&self.node) { 0 } else { state.tries - 1 };
+                free_dead(&self.node, &mut state.dead);
+                state.tries -= 1;
             }
         }
         let entries = self.register.entries();
@@ -139,17 +147,33 @@ impl Shared {
     }
 }
 
-/// Frees the memory that crashed synths have left behind. Returns whether nothing is left to do.
+/// Frees the memory that crashed synths have left behind.
 ///
-/// iceoryx2 can take a synth that is just starting for a dead one, and panics when it then finds it alive. That must not
-/// reach the host. Nothing has been changed at that point, so it is safe to go on.
-fn free_dead(node: &Node<Files>) -> bool {
-    unharmed(|| node.try_cleanup_dead_nodes().failed_cleanups == 0)
+/// It waits until a synth looks dead for the second time, because one that is just starting does too, for a moment, and
+/// must be left alone: iceoryx2 panics when it finds it alive after all.
+///
+/// To see nobody dead means little: after a crash, Windows takes its time to drop the locks.
+fn free_dead(node: &Node<Files>, before: &mut Vec<UniqueNodeId>) {
+    unharmed(|| {
+        let mut dead = Vec::new();
+        let _ = Node::<Files>::list(node.config(), |state| {
+            if let NodeState::Dead(view) = state {
+                dead.push(*view.id());
+            }
+            CallbackProgression::Continue
+        });
+        let seen = std::mem::replace(before, dead.clone());
+        for id in dead.iter().filter(|id| seen.contains(id)) {
+            // The public way takes the folder from the synth's own file. That file may be gone after an attempt that
+            // came only half way, as happens on Windows, and then it would look in the wrong folder.
+            let _ = DeadNodeView::<Files>::__internal_try_remove_stale_resources(id, node.config());
+        }
+    });
 }
 
-/// `false` if this panics.
-fn unharmed(work: impl FnOnce() -> bool) -> bool {
-    catch_unwind(AssertUnwindSafe(work)).unwrap_or(false)
+/// Lets no panic of this reach the host.
+fn unharmed(work: impl FnOnce()) {
+    drop(catch_unwind(AssertUnwindSafe(work)));
 }
 
 fn open_node(memory: &FilePath) -> Result<Node<Files>, LinkError> {
@@ -159,6 +183,7 @@ fn open_node(memory: &FilePath) -> Result<Node<Files>, LinkError> {
     config.global.set_root_path(&Path::new(path.as_bytes()).map_err(|e| error(&e))?);
     config.global.prefix = FileName::new(b"xmod_").map_err(|e| error(&e))?;
     // Only through `free_dead`: these would run it on the host's threads, with nothing to stop a panic.
+    config.global.service.cleanup_dead_nodes_on_open = false;
     config.global.node.cleanup_dead_nodes_on_creation = false;
     config.global.node.cleanup_dead_nodes_on_destruction = false;
     NodeBuilder::new()
@@ -305,8 +330,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_panic_in_the_library_counts_as_a_failure() {
-        assert!(unharmed(|| true) && !unharmed(|| false));
-        assert!(!unharmed(|| panic!("on purpose")));
+    fn a_panic_in_the_library_stays_here() {
+        unharmed(|| panic!("on purpose"));
     }
 }

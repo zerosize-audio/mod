@@ -23,6 +23,7 @@
 | Firmware: two runs differ without any route | Background compilation, or another thing that depends on the host's time | Compare in exact timing |
 | Firmware: Ext In stays silent | A voice keeps the type of oscillator that it started with | Play a new note after the patch has changed |
 | XMOD stops after the plugin has restarted its engine | The new engine looked for the patchbay before the old one had given it back | Take it later, see `firmware.md` |
+| A test for allocations fails by one call, only on macOS | There, the first lock of each `Mutex` allocates, also a `try_lock` | Lock it once where it is made |
 | A test for allocations fails now and then | The test counts all threads, and the test runner allocates too | Count per thread |
 | In a test, a route that was just connected does nothing | A route belongs to the synth that receives, and the others see its request at its next tick | Call `tick` on the panels of all synths before each block |
 | Conformance takes minutes | Hundreds of ports, or many sources in the feedback loops | A shorter `length`, or several tests with a `share` each |
