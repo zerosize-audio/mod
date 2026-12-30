@@ -111,7 +111,8 @@ impl Studio {
             }
         }
         routes.retain(|r| r.keeper() == Some(id));
-        let name = if name.is_empty() || copied_from.is_some() { self.free_name(info.name) } else { name };
+        let named = !name.is_empty() && copied_from.is_none();
+        let name = if named { name } else { free_name(&self.link.cards(), info.name) };
 
         let own = M::Source::ALL.iter().map(|s| M::source(*s).shared());
         let sources = own.chain(builtin::INFOS.map(Some)).map(|i| i.as_ref().map(SourceCard::from)).collect();
@@ -120,6 +121,7 @@ impl Studio {
         let engine = Engine::new(Arc::clone(&exchange));
         let state = State {
             name,
+            named,
             synth: *info,
             sources,
             dests,
@@ -164,12 +166,13 @@ impl Studio {
         }
         unreachable!("the iterator has no end")
     }
+}
 
-    fn free_name(&self, synth: &str) -> String {
-        let taken: BTreeSet<String> = self.link.cards().iter().map(|c| c.name.clone()).collect();
-        let mut names = (1..=taken.len() + 1).map(|n| format!("{synth} {n}"));
-        names.find(|name| !taken.contains(name)).unwrap_or_default()
-    }
+/// The synth's name with the first number that is free.
+fn free_name(cards: &[Arc<Card>], synth: &str) -> String {
+    let taken: BTreeSet<&str> = cards.iter().map(|c| &*c.name).collect();
+    let mut names = (1..=taken.len() + 1).map(|n| format!("{synth} {n}"));
+    names.find(|name| !taken.contains(&**name)).unwrap_or_default()
 }
 
 /// Why two ports could not be connected.
@@ -256,10 +259,12 @@ struct Sent {
 }
 
 /// When something was changed, where, and what takes it back.
-type Done = (Instant, InstanceId, Edit);
+type Done = (Instant, Vec<(InstanceId, Edit)>);
 
 struct State {
     name: String,
+    /// The name comes from the project or the user. If not, it may still change.
+    named: bool,
     synth: SynthInfo,
     /// By index. `None` is not shared.
     sources: Vec<Option<SourceCard>>,
@@ -404,10 +409,11 @@ impl Panel {
         }
         let old = cards.iter().flat_map(|c| &c.routes).find(|r| r.id == route.id).cloned();
         let moved = old.as_ref().and_then(Route::keeper).filter(|old| *old != keeper);
-        if let Some(old_keeper) = moved {
+        if let (Some(old_keeper), Some(old)) = (moved, old.clone()) {
+            self.remember(vec![(keeper, Edit::Remove(route.id)), (old_keeper, Edit::Put(old))], false);
             self.edit(old_keeper, Edit::Remove(route.id));
         } else {
-            self.remember(keeper, old.map_or(Edit::Remove(route.id), Edit::Put), true);
+            self.remember(vec![(keeper, old.map_or(Edit::Remove(route.id), Edit::Put))], true);
         }
         self.edit(keeper, Edit::Put(route));
         Ok(())
@@ -417,7 +423,7 @@ impl Panel {
     pub fn remove(&self, route: RouteId) {
         for card in self.inner().link.cards() {
             if let Some(old) = card.routes.iter().find(|r| r.id == route) {
-                self.remember(card.id, Edit::Put(old.clone()), false);
+                self.remember(vec![(card.id, Edit::Put(old.clone()))], false);
                 self.edit(card.id, Edit::Remove(route));
             }
         }
@@ -427,14 +433,14 @@ impl Panel {
     pub fn set_amount(&self, synth: InstanceId, route: RouteId, amount: f32) {
         let cards = self.inner().link.cards();
         let old = cards.iter().find(|c| c.id == synth).and_then(|c| c.amounts.get(&route));
-        self.remember(synth, Edit::Amount(route, old.copied().unwrap_or(0.0)), true);
+        self.remember(vec![(synth, Edit::Amount(route, old.copied().unwrap_or(0.0)))], true);
         self.edit(synth, Edit::Amount(route, amount));
     }
 
     /// Renames an instance.
     pub fn rename(&self, synth: InstanceId, name: &str) {
         if let Some(card) = self.inner().link.cards().iter().find(|c| c.id == synth) {
-            self.remember(synth, Edit::Rename(card.name.clone()), false);
+            self.remember(vec![(synth, Edit::Rename(card.name.clone()))], false);
         }
         self.edit(synth, Edit::Rename(name.to_owned()));
     }
@@ -444,7 +450,7 @@ impl Panel {
     pub fn undo(&self) -> bool {
         let last = self.state().history.pop();
         let done = last.is_some();
-        if let Some((_, synth, edit)) = last {
+        for (synth, edit) in last.into_iter().flat_map(|(_, edits)| edits) {
             self.edit(synth, edit);
         }
         done
@@ -456,17 +462,17 @@ impl Panel {
         !self.state().history.is_empty()
     }
 
+    /// `reverse`: what takes the change back, and at which synths.
     /// `gesture`: this may go on with the change before it, as when a slider is dragged.
-    fn remember(&self, synth: InstanceId, reverse: Edit, gesture: bool) {
-        let same = |a: &Edit, b: &Edit| match (a, b) {
-            (Edit::Put(a), Edit::Put(b)) => a.id == b.id,
-            (Edit::Amount(a, _), Edit::Amount(b, _)) => a == b,
+    fn remember(&self, reverse: Vec<(InstanceId, Edit)>, gesture: bool) {
+        let same = |a: &[(InstanceId, Edit)], b: &[(InstanceId, Edit)]| match (a, b) {
+            ([(at, Edit::Put(a))], [(to, Edit::Put(b))]) => at == to && a.id == b.id,
+            ([(at, Edit::Amount(a, _))], [(to, Edit::Amount(b, _))]) => at == to && a == b,
             _ => false,
         };
         let mut state = self.state();
-        if let Some((time, last_synth, last)) = state.history.last_mut()
+        if let Some((time, last)) = state.history.last_mut()
             && gesture
-            && *last_synth == synth
             && same(last, &reverse)
             && time.elapsed() < SAME_GESTURE
         {
@@ -476,7 +482,7 @@ impl Panel {
         if state.history.len() == MAX_UNDO {
             state.history.remove(0);
         }
-        state.history.push((Instant::now(), synth, reverse));
+        state.history.push((Instant::now(), reverse));
     }
 
     /// Silences every route of the studio, or stops doing so, no matter who silenced them.
@@ -561,7 +567,7 @@ impl State {
             Edit::Rename(name) => {
                 let name = plain_name(&name);
                 if !name.is_empty() {
-                    self.name = name;
+                    (self.name, self.named) = (name, true);
                 }
             }
         }
@@ -601,8 +607,12 @@ impl State {
     }
 
     fn update(&mut self, inner: &Inner) {
-        let mut card = self.make_card(inner.id);
         let mut cards: Vec<Arc<Card>> = inner.link.cards().into_iter().filter(|c| c.id != inner.id).collect();
+        // Another synth took the same number at the same moment. One of the two moves on.
+        if !self.named && cards.iter().any(|c| c.name == self.name && c.id < inner.id) {
+            self.name = free_name(&cards, self.synth.name);
+        }
+        let mut card = self.make_card(inner.id);
         let mut own = card.clone();
         if let Some(last) = &self.card {
             own.lanes.clone_from(&last.lanes);

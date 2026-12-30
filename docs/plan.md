@@ -17,8 +17,8 @@ shows it, so an untested host degrades visibly instead of failing silently.
 ## Step 0. Link test: done
 
 iceoryx2 with file-backed lanes was tested between separate processes on macOS, Windows and Linux, and inside a macOS App
-Sandbox ([design.md, section 7](design.md#7-shared-memory)). The spike stays in CI because
-it holds the only sandbox test.
+Sandbox ([design.md, section 7](design.md#7-shared-memory)). Its measurements are in the
+design. The link crate has a sandbox test of its own now, so the spike's CI runs only when the spike changes.
 
 ## Step 1. Core: `zerosize-xmod`: done
 

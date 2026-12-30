@@ -1446,6 +1446,7 @@ dependencies = [
 name = "zerosize-xmod-link"
 version = "0.1.0"
 dependencies = [
+ "example-native",
  "iceoryx2",
  "iceoryx2-bb-elementary-traits",
  "iceoryx2-cal",
@@ -1462,6 +1463,7 @@ dependencies = [
  "png",
  "zerosize-ui",
  "zerosize-xmod",
+ "zerosize-xmod-link",
 ]
 
 [[package]]

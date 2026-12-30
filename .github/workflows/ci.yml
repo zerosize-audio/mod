@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    paths-ignore: ["docs/**", "spikes/**", "**.md"]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -25,6 +28,15 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup toolchain install ${{ matrix.rust }} --profile minimal && rustup default ${{ matrix.rust }}
       - run: cargo test --locked --no-fail-fast
+        env:
+          # Other nonsense in every run. The test prints its seed when it fails.
+          XMOD_FUZZ_SEED: ${{ github.run_id }}
+          XMOD_FUZZ_SECONDS: 20
+      - name: macOS App Sandbox
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --locked -p zerosize-xmod-link --example studio
+          crates/xmod-link/tests/sandbox-macos.sh target/debug/examples/studio
 
   lint:
     runs-on: ubuntu-latest

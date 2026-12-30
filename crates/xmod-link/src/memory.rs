@@ -96,7 +96,7 @@ pub(crate) struct Post {
 pub(crate) struct RawState {
     pub(crate) route: u64,
     pub(crate) source: [u64; 2],
-    /// Index into the card's destinations.
+    /// From [`short`]. Not a position in the card: a reader may have skipped some destinations.
     pub(crate) dest: u32,
     pub(crate) state: u32,
     pub(crate) delay: u32,
@@ -118,6 +118,11 @@ pub(crate) const fn join([low, high]: [u64; 2]) -> InstanceId {
 /// FNV-1a. Finds a card that was read while it changed.
 pub(crate) fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xCBF2_9CE4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01B3))
+}
+
+/// Stands for the id of a port.
+pub(crate) fn short(port: &str) -> u32 {
+    hash(port.as_bytes()) as u32
 }
 
 fn error(e: impl Debug) -> LinkError {

@@ -24,6 +24,25 @@ fn only(rack: &Rack) -> Route {
     routes[0].clone()
 }
 
+/// Double-clicks, replaces the text there, and presses Enter.
+fn type_at(screen: &mut Screen, at: Pos2, text: &str) {
+    // Long enough after the last click, or this counts as a triple click.
+    for _ in 0..15 {
+        screen.frame(vec![Event::PointerMoved(at)]);
+    }
+    for _ in 0..2 {
+        screen.press(at, true);
+        screen.press(at, false);
+    }
+    screen.frame(vec![]);
+    screen.frame(vec![
+        Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
+        Event::Text(text.into()),
+    ]);
+    screen.frame(vec![key(Key::Enter)]);
+    screen.frame(vec![]);
+}
+
 #[test]
 fn a_route_between_two_others_from_start_to_end() {
     let mut rack = Rack::new(3);
@@ -133,6 +152,28 @@ fn a_route_to_all_and_its_amounts() {
 }
 
 #[test]
+fn depth_and_amount_can_be_typed() {
+    let mut rack = Rack::new(2);
+    let mut screen = Screen::new(&rack.panels[1], Skin::STUDIO, 1.0);
+    screen.click(screen.find("+ ROUTE", 0));
+    rack.play(8);
+    screen.frame(vec![]);
+    let at = screen.find("+1.25 OCT", 0);
+    type_at(&mut screen, at, "-2.5 oct");
+    assert!((only(&rack).depth + 2.5).abs() < 0.01, "{}", only(&rack).depth);
+    let at = screen.find("100%", 0);
+    type_at(&mut screen, at, "-40 %");
+    rack.tick();
+    let cards = rack.panels[0].instances();
+    let amounts: Vec<f32> = cards.iter().flat_map(|c| c.amounts.values().copied()).collect();
+    assert_eq!(amounts, [-0.4]);
+    let at = screen.find("-40%", 0);
+    type_at(&mut screen, at, "off");
+    rack.tick();
+    assert!(screen.has("OFF"));
+}
+
+#[test]
 fn everyones_level_moves_one() {
     let rack = Rack::new(2);
     let mut screen = Screen::new(&rack.panels[0], Skin::STUDIO, 1.0);
@@ -150,17 +191,7 @@ fn a_double_click_renames_any_synth() {
     let rack = Rack::new(3);
     let mut screen = Screen::new(&rack.panels[0], Skin::STUDIO, 1.0);
     let at = Pos2::new(60.0, screen.cell("LEAD", "ALL").y);
-    screen.frame(vec![Event::PointerMoved(at)]);
-    for _ in 0..2 {
-        screen.press(at, true);
-        screen.press(at, false);
-    }
-    screen.frame(vec![]);
-    screen.frame(vec![
-        Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND },
-        Event::Text("Bass".into()),
-    ]);
-    screen.frame(vec![key(Key::Enter)]);
+    type_at(&mut screen, at, "Bass");
     rack.tick();
     assert_eq!(rack.panels[2].name(), "Bass");
 }

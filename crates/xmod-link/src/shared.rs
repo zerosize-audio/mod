@@ -17,7 +17,7 @@ use zerosize_xmod::{
 use crate::{
     files::Files,
     folder::check,
-    memory::{Board, Lane, OpenBoard, OpenLane, RawState, join, split},
+    memory::{Board, Lane, OpenBoard, OpenLane, RawState, join, short, split},
     register::{Entry, Place, Register},
 };
 
@@ -44,6 +44,8 @@ struct Peer {
     board: OpenBoard,
     revision: u64,
     card: Option<Arc<Card>>,
+    /// The ids of its destinations, by their short form.
+    dests: HashMap<u32, String>,
 }
 
 struct State {
@@ -122,7 +124,7 @@ impl Shared {
             if !state.peers.contains_key(&entry)
                 && let Ok(board) = OpenBoard::open(&self.node, entry.id, entry.session)
             {
-                state.peers.insert(entry, Peer { board, revision: 0, card: None });
+                state.peers.insert(entry, Peer { board, revision: 0, card: None, dests: HashMap::new() });
             }
         }
     }
@@ -188,6 +190,7 @@ impl Link for Shared {
             if head.revision != peer.revision
                 && let Some(card) = peer.board.card(&head).and_then(|text| read_card(entry, &text))
             {
+                peer.dests = card.dests.iter().map(|d| (short(&d.id), d.id.clone())).collect();
                 (peer.revision, peer.card) = (head.revision, Some(card));
             }
         }
@@ -230,13 +233,11 @@ impl Link for Shared {
     fn publish_status(&self, id: InstanceId, status: &[RouteStatus]) {
         let mut state = self.state();
         let Some(member) = state.members.get_mut(&id) else { return };
-        let Some(card) = &member.card else { return };
         let raw = |s: &RouteStatus| {
-            let dest = card.dests.iter().position(|d| d.id == s.dest)? as u32;
-            let (route, source, state) = (s.route.0, split(s.source), s.state as u32);
-            Some(RawState { route, source, dest, state, delay: s.delay, level: s.level })
+            let (route, source, dest, state) = (s.route.0, split(s.source), short(&s.dest), s.state as u32);
+            RawState { route, source, dest, state, delay: s.delay, level: s.level }
         };
-        let all: Vec<RawState> = status.iter().filter_map(raw).collect();
+        let all: Vec<RawState> = status.iter().map(raw).collect();
         member.board.write_states(&all);
         member.status = status.to_vec();
     }
@@ -251,7 +252,7 @@ impl Link for Shared {
                     route: RouteId(s.route),
                     synth: card.id,
                     source: join(s.source),
-                    dest: card.dests.get(s.dest as usize)?.id.clone(),
+                    dest: peer.dests.get(&s.dest)?.clone(),
                     state: *RouteState::ALL.get(s.state as usize)?,
                     delay: s.delay,
                     level: if s.level.is_finite() { s.level } else { 0.0 },

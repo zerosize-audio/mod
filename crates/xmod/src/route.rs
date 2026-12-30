@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
-use serde::{Deserialize, Serialize, de::Error as _};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{DeserializeOwned, Error as _},
+};
 
 use crate::{Curve, DestInfo, DestRole, Rate, SourceInfo, SourceRole, Unit};
 
@@ -235,6 +238,7 @@ pub struct SourceCard {
     pub name: String,
     pub rate: Rate,
     pub bipolar: bool,
+    #[serde(deserialize_with = "known")]
     pub role: Option<SourceRole>,
 }
 
@@ -248,6 +252,7 @@ pub struct DestCard {
     pub rate: Rate,
     pub unit: Unit,
     pub max_depth: f32,
+    #[serde(deserialize_with = "known")]
     pub role: Option<DestRole>,
 }
 
@@ -290,10 +295,13 @@ pub struct Card {
     /// The synth's version.
     pub version: String,
     /// What it sends.
+    #[serde(deserialize_with = "known_items")]
     pub sources: Vec<SourceCard>,
     /// What it accepts.
+    #[serde(deserialize_with = "known_items")]
     pub dests: Vec<DestCard>,
     /// The routes it stores.
+    #[serde(deserialize_with = "known_items")]
     pub routes: Vec<Route>,
     /// Its own share in routes to ALL that others store.
     pub amounts: BTreeMap<RouteId, f32>,
@@ -305,6 +313,17 @@ pub struct Card {
     pub lanes_full: bool,
     /// Somebody pressed MUTE ALL ROUTES here.
     pub mute_all: bool,
+}
+
+/// Reads what this version knows, and skips items from a newer one: a port with a new unit, a route with a new curve.
+fn known_items<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Vec<T>, D::Error> {
+    let items = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(items.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect())
+}
+
+/// The same for one value.
+fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
 /// A name that can be drawn: one short line, without characters that turn the text around it.
@@ -344,6 +363,7 @@ pub(crate) struct Saved {
     pub(crate) format: u32,
     pub(crate) id: InstanceId,
     pub(crate) name: String,
+    #[serde(deserialize_with = "known_items")]
     pub(crate) routes: Vec<Route>,
     pub(crate) amounts: BTreeMap<RouteId, f32>,
 }
@@ -394,5 +414,36 @@ mod tests {
         assert_eq!(Saved::parse(&text), Some(saved));
         assert_eq!(Saved::parse("{}"), None);
         assert_eq!(Saved::parse(&text.replace("\"format\":1", "\"format\":99")), None);
+    }
+
+    /// Synths are updated one by one, so older ones have to live with newer ones.
+    #[test]
+    fn what_a_newer_version_added_is_skipped() {
+        let dest = |id: &str, unit: &str, role: &str| {
+            format!(
+                r#"{{"id":"{id}","group":"G","name":"N","rate":"Audio","unit":"{unit}","max_depth":1.0,"role":{role},"new":1}}"#
+            )
+        };
+        let id = InstanceId(7);
+        let route = Route::new(From::All(SourceRole::Lfo), To::Port { instance: id, port: "a".into() }, 0.3);
+        let good = serde_json::to_string(&route).unwrap();
+        let odd = good.replace("Linear", "Wavy");
+        assert_ne!(good, odd);
+        let dests =
+            [dest("a", "Octaves", r#""Cutoff""#), dest("b", "Furlongs", "null"), dest("c", "Gain", r#""Smell""#)];
+        let source = r#"{"id":"s","group":"G","name":"N","rate":"Control","bipolar":true,"role":"Weather"}"#;
+        let text = format!(
+            r#"{{"id":"{id}","name":"X","synth":"X","version":"9","sources":[{source}],"dests":[{}],"routes":[{odd},{good}],
+                "amounts":{{}},"listens":[],"lanes":[],"lanes_full":false,"mute_all":false,"mood":["fine"]}}"#,
+            dests.join(",")
+        );
+        let card: Card = serde_json::from_str(&text).unwrap();
+        assert_eq!(card.sources[0].role, None);
+        let kept: Vec<_> = card.dests.iter().map(|d| (&*d.id, d.role)).collect();
+        assert_eq!(kept, [("a", Some(DestRole::Cutoff)), ("c", None)]);
+        assert_eq!(card.routes, std::slice::from_ref(&route));
+
+        let saved = format!(r#"{{"format":1,"id":"{id}","name":"X","routes":[{odd},{good}],"amounts":{{}},"mood":1}}"#);
+        assert_eq!(Saved::parse(&saved).unwrap().routes, [route]);
     }
 }

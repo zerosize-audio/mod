@@ -1,7 +1,13 @@
 //! Who is there, what is connected, what is saved.
 
 mod common;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
+
 use common::*;
+use zerosize_xmod::link::{ClaimError, LaneReader, LaneWriter, Link, LinkError};
 use zerosize_xmod::*;
 
 fn studio(n: usize) -> (Studio, Vec<Slot>) {
@@ -334,6 +340,71 @@ fn undo_takes_back_edits_at_any_synth() {
 }
 
 #[test]
+fn undo_brings_a_route_back_to_the_synth_it_came_from() {
+    let (_studio, mut slots) = studio(3);
+    let mut song = 0.0;
+    slots[0].synth.control = half;
+    let editor = slots[0].panel.clone();
+    editor.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
+    settle(&slots);
+    let mut route = editor.routes()[0].clone();
+    route.to = slots[2].to("control_in");
+    editor.put(route).unwrap();
+    assert_eq!(hear(&mut slots, &mut song), [0.0, 0.0, 0.25]);
+    editor.undo();
+    assert_eq!(hear(&mut slots, &mut song), [0.0, 0.25, 0.0]);
+    assert_eq!(editor.routes().len(), 1);
+}
+
+#[test]
+fn a_dragged_amount_is_one_step_to_undo() {
+    let (_studio, mut slots) = studio(2);
+    let mut song = 0.0;
+    slots[0].synth.control = half;
+    let editor = slots[0].panel.clone();
+    let route = editor.connect(slots[0].from("control"), To::All(DestRole::Shape), 0.5).unwrap();
+    settle(&slots);
+    for amount in [0.8, 0.4, 0.0] {
+        editor.set_amount(slots[1].panel.id(), route, amount);
+        settle(&slots);
+    }
+    assert_eq!(hear(&mut slots, &mut song)[1], 0.0);
+    editor.undo();
+    assert_eq!(hear(&mut slots, &mut song)[1], 0.25);
+}
+
+#[test]
+fn a_copy_keeps_its_amounts() {
+    let (studio, mut slots) = studio(2);
+    slots[0].synth.control = half;
+    let route = slots[0].panel.connect(slots[0].from("control"), To::All(DestRole::Shape), 0.5).unwrap();
+    settle(&slots);
+    slots[1].panel.set_amount(slots[1].panel.id(), route, -1.0);
+    settle(&slots);
+    slots.push(Slot::restore(&studio, FORMAT, Some(&slots[1].panel.save())));
+    assert_eq!(hear(&mut slots, &mut 0.0), [0.0, -0.25, -0.25]);
+}
+
+#[test]
+fn impossible_routes_are_refused_with_a_reason() {
+    let (_studio, slots) = studio(1);
+    let panel = &slots[0].panel;
+    let refused = |to| panel.connect(From::All(SourceRole::Level), to, 1.0).unwrap_err().to_string();
+    assert_eq!(refused(To::All(DestRole::Cutoff)), "a route from ALL to ALL is not possible");
+    let gone = To::Port { instance: InstanceId::random(), port: "x".into() };
+    assert_eq!(refused(gone), "the synth that would keep this route is not running");
+}
+
+#[test]
+fn an_engine_that_was_never_prepared_plays_without_routes() {
+    let (mut engine, _panel) = Studio::manual(Loopback::default()).join::<Probe>(&INFO, None);
+    let (mut left, mut right) = ([1.0; 8], [1.0; 8]);
+    let clock = Clock { song: 0.0, playing: false, tempo: 120.0 };
+    engine.render(&mut Probe::default(), clock, &[], [0.0; 4], [&mut left, &mut right]);
+    assert_eq!((left, right), ([0.0; 8], [0.0; 8]));
+}
+
+#[test]
 fn everyone_sees_how_routes_are_doing() {
     let (_studio, mut slots) = studio(3);
     slots[0].synth.control = half;
@@ -420,4 +491,60 @@ fn samples_that_are_far_too_loud_stay_harmless() {
     let heard = hear(&mut slots, &mut 0.0);
     assert!(heard[1].is_finite());
     assert!(slots[1].panel.status().iter().all(|s| s.level.is_finite()));
+}
+
+/// A link on which nobody sees the others until all have joined, as when synths start at the same moment.
+struct Late(Loopback, Arc<AtomicBool>);
+
+impl Link for Late {
+    fn cards(&self) -> Vec<Arc<Card>> {
+        if self.1.load(Relaxed) { self.0.cards() } else { Vec::new() }
+    }
+    fn claim(&self, id: InstanceId) -> Result<(), ClaimError> {
+        self.0.claim(id)
+    }
+    fn leave(&self, id: InstanceId) {
+        self.0.leave(id);
+    }
+    fn publish(&self, card: Arc<Card>) {
+        self.0.publish(card);
+    }
+    fn post(&self, from: InstanceId, to: InstanceId, edit: Edit) {
+        self.0.post(from, to, edit);
+    }
+    fn inbox(&self, id: InstanceId) -> Vec<Edit> {
+        self.0.inbox(id)
+    }
+    fn publish_status(&self, id: InstanceId, status: &[RouteStatus]) {
+        self.0.publish_status(id, status);
+    }
+    fn status(&self) -> Vec<RouteStatus> {
+        self.0.status()
+    }
+    fn create_lane(&self, id: InstanceId, serial: u64, rate: Rate) -> Result<Box<dyn LaneWriter>, LinkError> {
+        self.0.create_lane(id, serial, rate)
+    }
+    fn open_lane(&self, id: InstanceId, serial: u64) -> Option<Box<dyn LaneReader>> {
+        self.0.open_lane(id, serial)
+    }
+}
+
+#[test]
+fn synths_that_start_at_once_get_different_names() {
+    let visible = Arc::new(AtomicBool::new(false));
+    let studio = Studio::manual(Late(Loopback::default(), Arc::clone(&visible)));
+    let slots: Vec<Slot> = (0..5).map(|_| Slot::new(&studio, FORMAT)).collect();
+    // This name was chosen, so it stays, although another synth has it.
+    slots[4].panel.rename(slots[4].panel.id(), "PROBE 1");
+    slots[4].panel.tick();
+    assert!(slots.iter().all(|s| s.panel.name() == "PROBE 1"));
+    visible.store(true, Relaxed);
+    settle(&slots);
+    assert_eq!(slots[4].panel.name(), "PROBE 1");
+    let names = |slots: &[Slot]| slots.iter().map(|s| s.panel.name()).collect::<Vec<_>>();
+    let settled = names(&slots);
+    let others: std::collections::BTreeSet<_> = settled[..4].iter().collect();
+    assert_eq!(others.len(), 4, "{settled:?}");
+    settle(&slots);
+    assert_eq!(names(&slots), settled, "and then they stay");
 }

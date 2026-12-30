@@ -132,3 +132,76 @@ fn a_changed_sound_is_found() {
     baseline[2000][0] += 1e-6;
     finds(&check(&baseline).unwrap_err().0, "the output is not what it was before XMOD");
 }
+
+/// Its declarations are wrong in every way there is.
+struct Muddled;
+
+ports! { enum Out { Shouting, Reserved, NoReason, Nameless, Glide } }
+ports! { enum In { Twice, Again, Nameless, Depth, Units } }
+
+impl Modulate for Muddled {
+    type Source = Out;
+    type Dest = In;
+
+    fn source(source: Out) -> Share<SourceInfo> {
+        let (id, name, glide_ms) = match source {
+            Out::Shouting => ("LFO 1", "LFO", 0.0),
+            Out::Reserved => ("xmod.lfo", "LFO", 0.0),
+            Out::NoReason => return Share::NotShared { id: PortId("secret"), why: " " },
+            Out::Nameless => ("nameless_out", "", 0.0),
+            Out::Glide => ("glide", "GLIDE", f32::NAN),
+        };
+        let (rate, scope, fold) = (Rate::Control, Scope::Global, Fold::Newest);
+        let id = PortId(id);
+        Share::Shared(SourceInfo { id, group: "OUT", name, rate, scope, fold, glide_ms, bipolar: true, role: None })
+    }
+
+    fn dest(dest: In) -> Share<DestInfo> {
+        let (id, name, max_depth, role) = match dest {
+            In::Twice | In::Again => ("twice", "TWICE", 1.0, None),
+            In::Nameless => ("nameless_in", "", 1.0, None),
+            In::Depth => ("depth", "DEPTH", 0.0, None),
+            In::Units => ("units", "UNITS", 1.0, Some(DestRole::Pitch)),
+        };
+        let (rate, scope, unit) = (Rate::Control, Scope::Global, Unit::Normalized);
+        Share::Shared(DestInfo { id: PortId(id), group: "IN", name, rate, scope, unit, max_depth, role })
+    }
+
+    fn inventory(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn render(&mut self, block: &mut ModBlock<'_, Self>, _: [&mut [f32]; 2]) {
+        block.hold(Out::Glide, None, f32::NAN);
+    }
+}
+
+#[test]
+fn every_wrong_declaration_is_found() {
+    let check = Conformance::new(|| Muddled, |_, _, _| ()).length(480, 64);
+    let problems = check.exempt("nowhere", "a typo").exempt("depth", "").check().unwrap_err().to_string();
+    for expected in [
+        r#""LFO 1": an id is made of a-z, 0-9, '.', '_' and '-'"#,
+        "xmod.lfo: ids that start with",
+        "secret: is not shared, and there is no reason",
+        "nameless_out: needs a name and a group",
+        "nameless_in: needs a name and a group",
+        "glide: glide_ms is NaN",
+        "twice: two ports have this id",
+        "depth: max_depth is 0",
+        "units: is measured in Normalized, but Pitch needs Semitones",
+        "nowhere: an exemption needs a port and a reason",
+        "depth: an exemption needs a port and a reason",
+        "the synth is silent while keys 48, 55 and 64 are held",
+        "glide: publishes values that are not numbers",
+    ] {
+        assert!(problems.contains(&format!("- {expected}")), "no {expected:?} in\n{problems}");
+    }
+}
+
+#[test]
+fn an_exemption_with_a_reason_is_accepted() {
+    let play = |toy: &mut Toy<DEAD_DEST>, _, on| toy.on += if on { 1 } else { -1 };
+    let check = Conformance::new(Toy::<DEAD_DEST>::default, play).length(4800, 64);
+    assert_eq!(check.exempt("level", "works only with an input").check(), Ok(()));
+}

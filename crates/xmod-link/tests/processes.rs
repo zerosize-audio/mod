@@ -19,13 +19,18 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join("xmod test").join(RouteId::random().to_string())
 }
 
+/// Two instances of one plugin, in the folder that real plugins use.
+const DEFAULT: &str = "default";
+
 /// Runs in the other process: renders in real time, and answers questions.
 #[test]
 #[ignore = "started by the other tests"]
 fn child() {
     let Some(folder) = std::env::var_os("XMOD_FOLDER") else { return };
     let saved = std::env::var("XMOD_SAVED").ok();
-    let studio = zerosize_xmod_link::studio_in(Path::new(&folder));
+    let is_default = folder == DEFAULT;
+    let studio = if is_default { zerosize_xmod_link::studio() } else { zerosize_xmod_link::studio_in(folder.as_ref()) };
+    let _second = is_default.then(|| Slot::new(&zerosize_xmod_link::studio(), FORMAT));
     let mut slot = Slot::restore(&studio, FORMAT, saved.as_deref());
     assert_eq!(slot.panel.problem(), None);
     let (send, questions) = channel();
@@ -56,6 +61,7 @@ fn answer(slot: &mut Slot, question: &str) -> String {
     let id = |text: &str| text.parse::<InstanceId>().unwrap();
     match words[..] {
         ["id"] => panel.id().to_string(),
+        ["names"] => panel.instances().iter().map(|c| c.name.clone()).collect::<Vec<_>>().join(", "),
         ["save"] => panel.save(),
         ["heard"] => slot.out.last().map_or(0.0, |x| x[1]).to_string(),
         ["synths"] => panel.instances().len().to_string(),
@@ -97,11 +103,30 @@ impl Drop for Synth {
 
 impl Synth {
     fn start(folder: &Path, saved: Option<&str>) -> Self {
-        let mut command = Command::new(std::env::current_exe().unwrap());
-        command.args(["--exact", "child", "--ignored", "--nocapture"]).env("XMOD_FOLDER", folder);
+        let mut command = Self::command();
+        command.env("XMOD_FOLDER", folder);
         if let Some(saved) = saved {
             command.env("XMOD_SAVED", saved);
         }
+        Self::run(command)
+    }
+
+    /// Uses `studio()`, as a plugin does, for a user with this home on a system with that shared folder.
+    fn plugin(home: &Path, system: &Path) -> Self {
+        let mut command = Self::command();
+        command.env("XMOD_FOLDER", DEFAULT);
+        command.envs(["HOME", "LOCALAPPDATA"].map(|name| (name, home))).env_remove("XDG_DATA_HOME");
+        command.envs(["TMPDIR", "ProgramData", "XDG_RUNTIME_DIR"].map(|name| (name, system)));
+        Self::run(command)
+    }
+
+    fn command() -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "child", "--ignored", "--nocapture"]);
+        command
+    }
+
+    fn run(mut command: Command) -> Self {
         let mut process = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let output = BufReader::new(process.stdout.take().unwrap());
         let (send, answers) = channel();
@@ -186,4 +211,23 @@ fn a_crash_frees_the_id_and_the_project_reconnects() {
     assert_eq!(again.ask("id"), id);
     again.ask("send half");
     b.expect("heard", "0.25");
+}
+
+/// Plugins of one user meet without being told where, whatever letters the user's name has. Other users are not there.
+#[test]
+fn plugins_find_each_other_by_themselves() {
+    // Short, because a path in macOS' temporary folder is long already.
+    let base = std::env::temp_dir().join(format!("x{:08x}", RouteId::random().0 as u32));
+    let [ann, jose, zoe, system] = ["ann", "José", "Zoë", "sys"].map(|name| base.join(name));
+    for folder in [&ann, &jose, &zoe, &system] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let start = |home: &Path| [(); 2].map(|()| Synth::plugin(home, &system));
+    let (mut anns, mut joses, mut zoe) = (start(&ann), start(&jose), Synth::plugin(&zoe, &system));
+    for synth in anns.iter_mut().chain(&mut joses) {
+        synth.expect("synths", "4");
+    }
+    zoe.expect("synths", "2");
+    let shared = std::fs::read_dir(system.join("Zerosize Audio")).unwrap().count();
+    assert_eq!(shared, 2, "only those with other letters in their name use the system's folder");
 }

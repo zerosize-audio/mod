@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 zerosize-xmod = { path = "crates/xmod" }
+zerosize-xmod-link = { path = "crates/xmod-link" }
 
 [workspace.lints.rust]
 # The library itself forbids it. One test needs an allocator that counts.

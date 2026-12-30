@@ -14,7 +14,7 @@ use zerosize_xmod::{
 
 use crate::{
     Shared,
-    memory::{Board, Lane, RawState},
+    memory::{Board, Lane, RawState, short},
     register::Entry,
 };
 
@@ -107,6 +107,7 @@ fn damage(random: &mut Random, text: &mut Vec<u8>) {
 fn nonsense_from_a_neighbour_does_no_harm() {
     let seconds = std::env::var("XMOD_FUZZ_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
     let seed = std::env::var("XMOD_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    println!("seed {seed}, {seconds} s");
     let folder = std::env::temp_dir().join("xmod test").join(RouteId::random().to_string());
     let bad = Shared::open(&folder, 1).unwrap();
     let mut victim = Slot::new(&Studio::manual(Shared::open(&folder, 1).unwrap()), FORMAT);
@@ -154,7 +155,7 @@ fn nonsense_from_a_neighbour_does_no_harm() {
         let state = RawState {
             route: random.below(50),
             source: [random.below(3), 0],
-            dest: integer(&mut random) as u32,
+            dest: if random.below(2) == 0 { short("audio_in") } else { integer(&mut random) as u32 },
             state: random.below(9) as u32,
             delay: 0,
             level: number(&mut random) as f32,

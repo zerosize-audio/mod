@@ -16,6 +16,8 @@ zerosize-ui = { git = "https://github.com/zerosize-audio/ui.git", branch = "main
 
 [dev-dependencies]
 png = "0.17"
+# For the example in the README.
+zerosize-xmod-link.workspace = true
 
 [lints]
 workspace = true

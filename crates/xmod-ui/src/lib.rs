@@ -18,6 +18,11 @@
 
 #![forbid(unsafe_code)]
 
+/// Compiles the example in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;
+
 mod grid;
 mod routes;
 mod words;

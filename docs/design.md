@@ -316,7 +316,8 @@ shows LATE. After 0.1 s it shows STOPPED, and the receiver lines up again when t
 
 **Tested** with the loopback link in one process: three synths that modulate each other gave the same output to the last bit
 for 20 random orders and block sizes, and for 10 more with a looping song. Engines at 44.1, 48 and 121.2 kHz were connected in
-all nine combinations; a sine arrived at the expected moment. Real hosts and separate processes are not part of this yet.
+all nine combinations; a sine arrived at the expected moment. Separate processes are tested with the real link, for routing
+and for exact audio between two links. Real hosts are not part of this yet.
 
 **Offline render.** Repeatable only if the host still runs tracks in step. If a source is itself not
 repeatable, neither is the result (VXT documents that its output varies from run to run).
@@ -420,13 +421,14 @@ plugins into helper processes with a separate sandbox each. Those synths would n
 
 A global parameter is a **macro routed to ALL**. Each synth has four macros, and they are sources like any other:
 
-- Turn `MACRO 1` on any page and every synth follows, each by its own amount.
-- Macros are host parameters of their synth, so one automation lane can move the whole studio.
+- Route `MACRO 1` to ALL, turn it, and every synth follows, each by its own amount.
+- Macros are host parameters of their synth, so one automation lane can move the whole studio. The synth shows them where it
+  shows its other parameters; the XMOD page does not have knobs for them yet.
 - Another source can drive a macro, so an LFO can play it.
 - A macro lives in its synth's saved state and disappears with that synth.
 
-By default there is **one studio for the whole system**, across tracks and hosts. An instance can be moved to a
-separately named studio, for two open projects that should not touch each other.
+By default there is **one studio for the whole system**, across tracks and hosts. A separately
+named studio, for two open projects that should not touch each other, is not built yet.
 
 Setting another plugin's own host parameters is left out. nih-plug sets parameters through the editor's context, so
 it would not work with the target's window closed.
@@ -436,12 +438,12 @@ it would not work with the target's window closed.
 - **Every instance must have its own unique id, and it takes no part in XMOD without one.** The id is 128 random bits,
   made when the plugin is first added and saved in its state. Routes refer to `(instance id, port id)`.
 - Names, track positions and process ids are never used as identity: they repeat or change.
-- **Duplicated tracks** produce two instances with one id. Only one process can create the blackboard named after an id, so
-  the second takes a new id, saves it and remembers its origin. Routes to the old id keep
-  pointing at the first.
+- **Duplicated tracks** produce two instances with one id. Only one instance can hold the lock of an id, so the second
+  takes a new id and a new name, and its own routes come with it. Routes at other synths keep pointing at the first.
 - What an instance stores (section 3) is one versioned JSON string in one persisted field. Older plugin versions
   ignore it.
-- Names default to `VXT 1`, `VXT 2` and can be edited on the page.
+- Names default to `VXT 1`, `VXT 2` and can be edited on the page. If two synths start at the same moment and take the same
+  number, one of them moves on to the next.
 - Routes belong to the project, not to the patch, so changing presets keeps them. A patch cannot
   name another instance in someone else's project, so saving routes there would break them.
 
