@@ -185,7 +185,6 @@ impl<M: Modulate> Engine<M> {
             stream: self.host_stream(),
             song: clock.song,
             playing: clock.playing,
-            tempo: if clock.tempo.is_finite() { clock.tempo.clamp(1.0, 1000.0) } else { 120.0 },
             rate: format.host_rate,
             ratio: format.host_rate / format.engine_rate,
             host_buffer: format.host_buffer as i64,
@@ -241,7 +240,7 @@ impl<M: Modulate> Engine<M> {
         let ms = |ms: f64| (ms * 0.001 * now.rate / now.ratio) as u32;
         for input in &mut plan.inputs {
             let Some(line) = &mut input.line else { continue };
-            let state = line.fetch(now, input.control, input.spread, window, signal);
+            let state = line.fetch(now, input.control, window, signal);
             if matches!(state, RouteState::Waiting | RouteState::OtherRate) {
                 input.meter.set(state, 0, 0.0);
                 continue;

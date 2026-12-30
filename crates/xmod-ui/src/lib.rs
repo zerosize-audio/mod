@@ -34,19 +34,15 @@ use std::{
 
 use egui::{Rect, Ui, UiBuilder};
 use zerosize_ui::{Button, Capsule, Readout};
-use zerosize_xmod::{Card, From, InstanceId, Panel, Route, RouteId, RouteStatus, To};
+use zerosize_xmod::{Card, InstanceId, Panel, Route, RouteStatus};
 
 /// How long the page shows a change that it asked another synth to make, before it believes that synth again.
 const PATIENCE: Duration = Duration::from_millis(500);
 /// Meters move this often.
 const FRAME: Duration = Duration::from_millis(33);
 
-/// A row or a column of the grid.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Axis {
-    Synth(InstanceId),
-    All,
-}
+/// Which synth modulates which.
+type Cell = (InstanceId, InstanceId);
 
 /// Everything the page shows in this frame.
 struct Studio {
@@ -61,28 +57,20 @@ impl Studio {
         self.cards.iter().find(|c| c.id == id).map(|c| &**c)
     }
 
-    fn name(&self, axis: Axis) -> &str {
-        match axis {
-            Axis::Synth(id) => self.card(id).map_or("?", |c| &c.name),
-            Axis::All => "ALL",
-        }
+    fn name(&self, id: InstanceId) -> &str {
+        self.card(id).map_or("?", |c| &c.name)
     }
 
-    fn in_cell(&self, from: Axis, to: Axis) -> impl Iterator<Item = &Route> {
-        self.routes.iter().filter(move |r| cell_of(r) == (from, to))
+    fn in_cell(&self, (from, to): Cell) -> impl Iterator<Item = &Route> {
+        self.routes.iter().filter(move |r| (r.from.instance, r.to.instance) == (from, to))
     }
-}
 
-fn cell_of(route: &Route) -> (Axis, Axis) {
-    let from = match &route.from {
-        From::Port { instance, .. } => Axis::Synth(*instance),
-        From::All(_) => Axis::All,
-    };
-    let to = match &route.to {
-        To::Port { instance, .. } => Axis::Synth(*instance),
-        To::All(_) => Axis::All,
-    };
-    (from, to)
+    /// What is selected before anybody has clicked: from this synth to its neighbour in the grid, if there is one.
+    fn first_cell(&self) -> Cell {
+        let mine = self.cards.iter().position(|c| c.id == self.me).unwrap_or(0);
+        let neighbour = self.cards.get(mine.checked_sub(1).unwrap_or(1));
+        (self.me, neighbour.map_or(self.me, |c| c.id))
+    }
 }
 
 /// A button that may be off. The kit has no look for that, so it fades.
@@ -97,23 +85,19 @@ fn button(ui: &mut Ui, is_on: bool, button: Button<'_>) -> bool {
 /// The page, and what is selected on it. Belongs to the editor.
 pub struct Xmod {
     panel: Panel,
-    selected: (Axis, Axis),
-    /// The route to ALL whose amounts are shown.
-    open: Option<RouteId>,
+    /// `None` until there is another synth, or something is clicked.
+    selected: Option<Cell>,
     /// First synth in view, in rows and columns. `None` until the page is shown.
     scroll: Option<[usize; 2]>,
     /// Changes on their way to other synths.
     drafts: Vec<(Instant, Route)>,
-    amounts: Vec<(Instant, InstanceId, RouteId, f32)>,
 }
 
 impl Xmod {
     /// A page for this synth.
     #[must_use]
     pub fn new(panel: Panel) -> Self {
-        let me = Axis::Synth(panel.id());
-        let (drafts, amounts) = (Vec::new(), Vec::new());
-        Self { panel, selected: (me, Axis::All), open: None, scroll: None, drafts, amounts }
+        Self { panel, selected: None, scroll: None, drafts: Vec::new() }
     }
 
     /// Readouts for the synth's header: how many synths and routes there are, and the clock.
@@ -143,9 +127,10 @@ impl Xmod {
     /// The page itself, in `zerosize_ui::metrics::content_rect` or a place of about that size.
     pub fn show(&mut self, ui: &mut Ui, rect: Rect) {
         let studio = self.studio();
-        let exists = |axis| matches!(axis, Axis::Synth(id) if studio.card(id).is_none());
-        if exists(self.selected.0) || exists(self.selected.1) {
-            self.selected = (Axis::Synth(studio.me), Axis::All);
+        let is_there = |id| studio.card(id).is_some();
+        self.selected = self.selected.filter(|(from, to)| is_there(*from) && is_there(*to));
+        if self.selected.is_none() && studio.cards.len() > 1 {
+            self.selected = Some(studio.first_cell());
         }
         let mut page = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("xmod-page"));
         let bottom = self.grid(&mut page, rect, &studio);
@@ -166,7 +151,6 @@ impl Xmod {
                 route.clone_from(draft);
             }
         }
-        self.amounts.retain(|(since, ..)| since.elapsed() < PATIENCE);
         Studio { cards, routes, status: self.panel.status(), me: self.panel.id() }
     }
 
@@ -176,17 +160,5 @@ impl Xmod {
         if self.panel.put(route.clone()).is_ok() {
             self.drafts.push((Instant::now(), route));
         }
-    }
-
-    fn amount(&self, card: &Card, route: &Route) -> f32 {
-        let draft = self.amounts.iter().find(|(_, synth, id, _)| (*synth, *id) == (card.id, route.id));
-        let stored = card.amounts.get(&route.id).copied();
-        draft.map(|d| d.3).or(stored).unwrap_or(if route.new_synths_join { 1.0 } else { 0.0 })
-    }
-
-    fn set_amount(&mut self, synth: InstanceId, route: RouteId, amount: f32) {
-        self.amounts.retain(|(_, s, r, _)| (*s, *r) != (synth, route));
-        self.amounts.push((Instant::now(), synth, route, amount));
-        self.panel.set_amount(synth, route, amount);
     }
 }

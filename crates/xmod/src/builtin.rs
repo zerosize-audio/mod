@@ -1,6 +1,6 @@
 //! Sources that every synth has, made from its output, its notes and its macros.
 
-use crate::{Fold, Note, PortId, Rate, Scope, SourceInfo, SourceRole};
+use crate::{Fold, Note, PortId, Rate, Scope, SourceInfo};
 
 /// Ids that start like this belong to the SDK.
 pub(crate) const PREFIX: &str = "xmod.";
@@ -13,31 +13,20 @@ const VELOCITY: usize = 3;
 const NOTE: usize = 4;
 const MACROS: usize = 5;
 
-const fn info(id: &'static str, name: &'static str, rate: Rate, bipolar: bool, role: Option<SourceRole>) -> SourceInfo {
-    let glide_ms = if role.is_none() { 10.0 } else { 0.0 };
-    SourceInfo {
-        id: PortId(id),
-        group: "SYNTH",
-        name,
-        rate,
-        scope: Scope::Global,
-        fold: Fold::Sum,
-        glide_ms,
-        bipolar,
-        role,
-    }
+const fn info(id: &'static str, name: &'static str, rate: Rate, bipolar: bool, glide_ms: f32) -> SourceInfo {
+    SourceInfo { id: PortId(id), group: "SYNTH", name, rate, scope: Scope::Global, fold: Fold::Sum, glide_ms, bipolar }
 }
 
 pub(crate) const INFOS: [SourceInfo; COUNT] = [
-    info("xmod.audio", "AUDIO", Rate::Audio, true, Some(SourceRole::Audio)),
-    info("xmod.level", "LEVEL", Rate::Control, false, Some(SourceRole::Level)),
-    info("xmod.gate", "GATE", Rate::Control, false, Some(SourceRole::Gate)),
-    info("xmod.velocity", "VELOCITY", Rate::Control, false, Some(SourceRole::Velocity)),
-    info("xmod.note", "NOTE", Rate::Control, true, Some(SourceRole::Note)),
-    info("xmod.macro1", "MACRO 1", Rate::Control, false, None),
-    info("xmod.macro2", "MACRO 2", Rate::Control, false, None),
-    info("xmod.macro3", "MACRO 3", Rate::Control, false, None),
-    info("xmod.macro4", "MACRO 4", Rate::Control, false, None),
+    info("xmod.audio", "AUDIO", Rate::Audio, true, 0.0),
+    info("xmod.level", "LEVEL", Rate::Control, false, 0.0),
+    info("xmod.gate", "GATE", Rate::Control, false, 0.0),
+    info("xmod.velocity", "VELOCITY", Rate::Control, false, 0.0),
+    info("xmod.note", "NOTE", Rate::Control, true, 0.0),
+    info("xmod.macro1", "MACRO 1", Rate::Control, false, 10.0),
+    info("xmod.macro2", "MACRO 2", Rate::Control, false, 10.0),
+    info("xmod.macro3", "MACRO 3", Rate::Control, false, 10.0),
+    info("xmod.macro4", "MACRO 4", Rate::Control, false, 10.0),
 ];
 
 /// Follows the synth's output and notes.

@@ -8,9 +8,7 @@ use egui::{Color32, Event, Key, Modifiers, Pos2, vec2};
 use support::{Rack, SIZE, Screen};
 use zerosize_ui::Skin;
 use zerosize_xmod::link::{ClaimError, LaneReader, LaneWriter, Link, LinkError, Outdated};
-use zerosize_xmod::{
-    Card, DestRole, Edit, From, InstanceId, Loopback, Rate, Route, RouteStatus, SourceRole, Spread, Studio, To,
-};
+use zerosize_xmod::{Card, Edit, InstanceId, Loopback, Rate, Route, RouteStatus, Studio};
 
 fn key(key: Key) -> Event {
     Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
@@ -52,30 +50,30 @@ fn a_route_between_two_others_from_start_to_end() {
     assert!(screen.has("NO ROUTE HERE YET"));
     screen.click(screen.find("+ ROUTE", 0));
     let route = only(&rack);
-    assert_eq!((&route.from, &route.to), (&rack.from(0, "lfo1"), &rack.to(1, "cutoff")));
-    assert_eq!(route.depth, 1.25);
+    assert_eq!((&route.from, &route.to), (&rack.port(0, "lfo1"), &rack.port(1, "pitch")));
+    assert_eq!(route.depth, 12.0);
     screen.frame(vec![]);
-    assert!(screen.has("+1.25 OCT"));
+    assert!(screen.has("+12.00 ST"));
 
     // Another source and another destination, from the lists.
     screen.click(screen.find("LFO 1", 1));
     screen.frame(vec![]);
     screen.click(screen.find("OSC VOICE", 0));
-    screen.click(screen.find("FILTER CUTOFF", 0));
-    screen.frame(vec![]);
     screen.click(screen.find("OSC PITCH", 0));
+    screen.frame(vec![]);
+    screen.click(screen.find("FILTER CUTOFF", 0));
     let route = only(&rack);
-    assert_eq!((&route.from, &route.to), (&rack.from(0, "voice"), &rack.to(1, "pitch")));
-    assert_eq!(route.depth, 12.0, "a quarter of the range, as before");
+    assert_eq!((&route.from, &route.to), (&rack.port(0, "voice"), &rack.port(1, "cutoff")));
+    assert_eq!(route.depth, 1.25, "a quarter of the range, as before");
 
     // Drag the depth while the receiver has not even answered yet.
-    let start = screen.find("+12.00 ST", 0) - vec2(130.0, 0.0);
+    let start = screen.find("+1.25 OCT", 0) - vec2(130.0, 0.0);
     screen.press(start, true);
     let mut last = 100.0;
     for i in 1..8 {
         screen.frame(vec![Event::PointerMoved(start - vec2(i as f32 * 4.0, 0.0))]);
         screen.frame(vec![]);
-        let shown = screen.texts().iter().find_map(|(t, _)| t.strip_suffix(" ST")?.parse::<f32>().ok()).unwrap();
+        let shown = screen.texts().iter().find_map(|(t, _)| t.strip_suffix(" OCT")?.parse::<f32>().ok()).unwrap();
         assert!(shown < last, "{shown} after {last}");
         last = shown;
     }
@@ -106,42 +104,20 @@ fn a_route_between_two_others_from_start_to_end() {
 }
 
 #[test]
-fn a_route_to_all_and_its_amounts() {
+fn the_page_opens_between_this_synth_and_another() {
     let mut rack = Rack::new(4);
     let mut screen = Screen::new(&rack.panels[1], Skin::STUDIO, 1.0);
-    // VXT 1 → ALL is what the page starts with.
-    screen.click(screen.find("+ ROUTE", 0));
-    let route = only(&rack);
-    assert_eq!((&route.from, &route.to), (&rack.from(1, "lfo1"), &To::All(DestRole::Cutoff)));
+    for expected in 1..=2 {
+        screen.click(screen.find("+ ROUTE", 0));
+        rack.tick();
+        let routes = rack.panels[0].routes();
+        assert_eq!(routes.len(), expected);
+        // LEAD comes just before VXT 1 in the grid.
+        assert!(routes.iter().all(|r| (r.from.instance, r.to.instance) == (rack.panels[1].id(), rack.panels[2].id())));
+    }
     rack.play(8);
     screen.frame(vec![]);
-    assert!(screen.has("NO CUTOFF") && screen.has("LIVE 2/2"));
-
-    // Turn one synth's knob down.
-    let knob = screen.find("100%", 0);
-    screen.press(knob, true);
-    screen.frame(vec![Event::PointerMoved(knob + vec2(0.0, 60.0))]);
-    screen.press(knob + vec2(0.0, 60.0), false);
-    rack.tick();
-    let amounts = |rack: &Rack| {
-        rack.panels
-            .iter()
-            .filter_map(|p| {
-                let cards = p.instances();
-                cards.iter().find(|c| c.id == p.id())?.amounts.get(&route.id).copied()
-            })
-            .collect::<Vec<_>>()
-    };
-    let all = amounts(&rack);
-    assert_eq!(all.len(), 2, "without the synth that has no filter: {all:?}");
-    assert_eq!(all.iter().filter(|a| **a == 1.0).count(), 1, "{all:?}");
-
-    screen.click(screen.find("OFF", 0));
-    screen.frame(vec![]);
-    screen.click(screen.find("1/8", 0));
-    screen.click(screen.find("SENDER JOINS", 0));
-    let route = only(&rack);
-    assert_eq!((route.spread, route.include_self), (Spread::Beats(0.5), true));
+    assert!(screen.has("2 ROUTES") && screen.has("LIVE") && screen.has("SAMPLES"));
 
     screen.click(screen.find("MUTE ALL ROUTES", 0));
     rack.tick();
@@ -152,45 +128,39 @@ fn a_route_to_all_and_its_amounts() {
 }
 
 #[test]
-fn depth_and_amount_can_be_typed() {
-    let mut rack = Rack::new(2);
-    let mut screen = Screen::new(&rack.panels[1], Skin::STUDIO, 1.0);
+fn a_synth_alone_can_modulate_itself_until_another_comes() {
+    let studio = Studio::loopback();
+    let one = Rack::on(&studio, 1);
+    let mut screen = Screen::new(&one.panels[0], Skin::STUDIO, 1.0);
     screen.click(screen.find("+ ROUTE", 0));
-    rack.play(8);
+    let route = only(&one);
+    assert_eq!(route.from.instance, route.to.instance);
     screen.frame(vec![]);
-    let at = screen.find("+1.25 OCT", 0);
-    type_at(&mut screen, at, "-2.5 oct");
-    assert!((only(&rack).depth + 2.5).abs() < 0.01, "{}", only(&rack).depth);
-    let at = screen.find("100%", 0);
-    type_at(&mut screen, at, "-40 %");
-    rack.tick();
-    let cards = rack.panels[0].instances();
-    let amounts: Vec<f32> = cards.iter().flat_map(|c| c.amounts.values().copied()).collect();
-    assert_eq!(amounts, [-0.4]);
-    let at = screen.find("-40%", 0);
-    type_at(&mut screen, at, "off");
-    rack.tick();
-    assert!(screen.has("OFF"));
+    assert!(screen.has("1 ROUTE"));
+    let _other = Rack::on(&studio, 2);
+    one.tick();
+    screen.frame(vec![]);
+    screen.frame(vec![]);
+    assert!(screen.has("0 ROUTES"), "the new neighbour is selected");
 }
 
 #[test]
-fn everyones_level_moves_one() {
+fn a_depth_can_be_typed() {
     let rack = Rack::new(2);
-    let mut screen = Screen::new(&rack.panels[0], Skin::STUDIO, 1.0);
-    screen.click(screen.cell("ALL", "VXT 1"));
+    let mut screen = Screen::new(&rack.panels[1], Skin::STUDIO, 1.0);
     screen.click(screen.find("+ ROUTE", 0));
-    let route = only(&rack);
-    assert_eq!((&route.from, &route.to), (&From::All(SourceRole::Level), &rack.to(1, "cutoff")));
-    // From all to all is not offered.
-    screen.click(screen.cell("ALL", "ALL"));
-    assert!(screen.has("1 ROUTE"));
+    rack.tick();
+    screen.frame(vec![]);
+    let at = screen.find("+12.00 ST", 0);
+    type_at(&mut screen, at, "-2.5 st");
+    assert!((only(&rack).depth + 2.5).abs() < 0.1, "{}", only(&rack).depth);
 }
 
 #[test]
 fn a_double_click_renames_any_synth() {
     let rack = Rack::new(3);
     let mut screen = Screen::new(&rack.panels[0], Skin::STUDIO, 1.0);
-    let at = Pos2::new(60.0, screen.cell("LEAD", "ALL").y);
+    let at = Pos2::new(60.0, screen.cell("LEAD", "LEAD").y);
     type_at(&mut screen, at, "Bass");
     rack.tick();
     assert_eq!(rack.panels[2].name(), "Bass");
@@ -202,9 +172,11 @@ fn more_than_six_synths_scroll() {
     let mut screen = Screen::new(&rack.panels[1], Skin::STUDIO, 1.0);
     // It opens with this synth in view, which is the last one by name.
     assert!(screen.has("5–10 OF 10") && screen.has("THIS SYNTH") && !screen.has("BLUEBOX 1"));
+    // What is selected is in view as well: its name stands in the grid twice and above the routes.
+    assert_eq!(screen.texts().iter().filter(|(t, _)| t == "STRINGS").count(), 3);
     let modifiers = Modifiers::NONE;
     let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, 1.0), modifiers };
-    screen.frame(vec![Event::PointerMoved(screen.cell("VXT 1", "ALL"))]);
+    screen.frame(vec![Event::PointerMoved(screen.cell("VXT 1", "VXT 1"))]);
     for _ in 0..6 {
         screen.frame(vec![wheel.clone()]);
     }
@@ -289,7 +261,7 @@ fn every_colour_comes_from_the_skin() {
     let mut rack = Rack::new(4);
     rack.connect_some();
     let mut screen = Screen::new(&rack.panels[1], skin, 1.0);
-    screen.click(screen.cell("HELIOSYN 1", "ALL"));
+    screen.click(screen.cell("HELIOSYN 1", "VXT 1"));
     screen.click(screen.find("LFO 1", 1));
     screen.frame(vec![]);
     let image = screen.draw();
@@ -306,7 +278,10 @@ fn everything_stays_in_its_place_for_one_to_ten_synths() {
             let mut rack = Rack::new(count);
             rack.connect_some();
             let mut screen = Screen::new(&rack.panels[0], skin, 1.0);
-            screen.click(screen.cell("HELIOSYN 1", "ALL"));
+            // The cell with the most routes, if both are in view.
+            if (2..=6).contains(&count) {
+                screen.click(screen.cell("HELIOSYN 1", "VXT 1"));
+            }
             let content = Screen::content().expand(2.0);
             for (text, rect) in screen.texts() {
                 let is_mine = rect.top() > 62.0 && rect.bottom() < SIZE.y - 80.0;
@@ -315,7 +290,8 @@ fn everything_stays_in_its_place_for_one_to_ten_synths() {
                     "{text} at {rect:?}, {count}"
                 );
             }
-            assert!(screen.has("EACH SYNTH, ITS OWN AMOUNT") && screen.has("SENDER JOINS"), "{count}");
+            assert!(screen.has("+ ROUTE"), "{count}");
+            assert!(screen.has("3 ROUTES") || !(2..=6).contains(&count), "{count}");
         }
     }
 }

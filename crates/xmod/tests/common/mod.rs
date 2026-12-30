@@ -37,9 +37,9 @@ impl Modulate for Probe {
     type Dest = Dest;
 
     fn source(source: Source) -> Share<SourceInfo> {
-        let (id, rate, role) = match source {
-            Source::Audio => ("audio", Rate::Audio, None),
-            Source::Control => ("control", Rate::Control, Some(SourceRole::Lfo)),
+        let (id, rate) = match source {
+            Source::Audio => ("audio", Rate::Audio),
+            Source::Control => ("control", Rate::Control),
         };
         Share::Shared(SourceInfo {
             id: PortId(id),
@@ -50,18 +50,17 @@ impl Modulate for Probe {
             fold: Fold::Sum,
             glide_ms: 0.0,
             bipolar: true,
-            role,
         })
     }
 
     fn dest(dest: Dest) -> Share<DestInfo> {
-        let (id, unit, max_depth, role) = match dest {
-            Dest::AudioIn => ("audio_in", Unit::Sample, 4.0, Some(DestRole::AudioIn)),
-            Dest::Control => ("control_in", Unit::Normalized, 1.0, Some(DestRole::Shape)),
-            Dest::Pitch => ("pitch", Unit::Semitones, 60.0, Some(DestRole::Pitch)),
+        let (id, unit, max_depth) = match dest {
+            Dest::AudioIn => ("audio_in", Unit::Sample, 4.0),
+            Dest::Control => ("control_in", Unit::Normalized, 1.0),
+            Dest::Pitch => ("pitch", Unit::Semitones, 60.0),
         };
         let (group, name, rate, scope) = ("PROBE", id, Rate::Audio, Scope::Global);
-        Share::Shared(DestInfo { id: PortId(id), group, name, rate, scope, unit, max_depth, role })
+        Share::Shared(DestInfo { id: PortId(id), group, name, rate, scope, unit, max_depth })
     }
 
     fn inventory(&self) -> Vec<String> {
@@ -103,12 +102,8 @@ impl Slot {
         Self { synth: Probe::default(), engine, panel, out: Vec::new() }
     }
 
-    pub fn from(&self, port: &str) -> From {
-        From::Port { instance: self.panel.id(), port: port.into() }
-    }
-
-    pub fn to(&self, port: &str) -> To {
-        To::Port { instance: self.panel.id(), port: port.into() }
+    pub fn port(&self, port: &str) -> Address {
+        Address { instance: self.panel.id(), port: port.into() }
     }
 
     pub fn render(&mut self, frames: usize, clock: Clock) {

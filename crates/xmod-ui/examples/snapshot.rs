@@ -26,8 +26,8 @@ fn main() {
                 let mut rack = Rack::new(count);
                 rack.connect_some();
                 let mut screen = Screen::new(&rack.panels[usize::from(count > 1)], skin, 2.0);
-                if count <= 6 {
-                    screen.click(screen.cell("HELIOSYN 1", "ALL"));
+                if (2..=6).contains(&count) {
+                    screen.click(screen.cell("HELIOSYN 1", "VXT 1"));
                 }
                 screen.draw().save(&folder.join(format!("{name}.png")));
             });

@@ -54,46 +54,6 @@ pub enum Unit {
     Sample,
 }
 
-/// What a source is, so that a route can use the same one on every synth.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-#[allow(missing_docs)]
-pub enum SourceRole {
-    Audio,
-    Level,
-    Gate,
-    Velocity,
-    Note,
-    Lfo,
-    Env,
-}
-
-/// What a destination does, so that a route to ALL finds it on every synth.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
-#[allow(missing_docs)]
-pub enum DestRole {
-    Pitch,
-    Cutoff,
-    Resonance,
-    Shape,
-    Level,
-    Pan,
-    AudioIn,
-}
-
-impl DestRole {
-    /// The unit every destination with this role must use, so that one depth fits all synths.
-    #[must_use]
-    pub const fn unit(self) -> Unit {
-        match self {
-            Self::Pitch => Unit::Semitones,
-            Self::Cutoff => Unit::Octaves,
-            Self::Resonance | Self::Shape | Self::Pan => Unit::Normalized,
-            Self::Level => Unit::Gain,
-            Self::AudioIn => Unit::Sample,
-        }
-    }
-}
-
 /// Describes a source.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct SourceInfo {
@@ -113,8 +73,6 @@ pub struct SourceInfo {
     pub glide_ms: f32,
     /// −1 to 1 rather than 0 to 1.
     pub bipolar: bool,
-    /// What it is.
-    pub role: Option<SourceRole>,
 }
 
 /// Describes a destination.
@@ -134,8 +92,6 @@ pub struct DestInfo {
     pub unit: Unit,
     /// The sum of all routes stays within ± this.
     pub max_depth: f32,
-    /// What it does. Several destinations of a synth may share a role.
-    pub role: Option<DestRole>,
 }
 
 /// Every port is either shared, or left out for a reason that is written down.

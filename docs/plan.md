@@ -25,8 +25,8 @@ design. The link crate has a sandbox test of its own now, so the spike's CI runs
 | # | Task | Done when |
 |---|---|---|
 | 1.1 | Workspace, CI on macOS, Windows and Linux, Rust 1.89 | CI is green |
-| 1.2 | `ports!`, `Modulate`, `Share`, infos, roles, units | Forgetting a port or a voice field fails to compile (compile-fail tests) |
-| 1.3 | Route maths: depth, curves, amounts, clamp, glides, soft limiter, MUTE ALL | Unit tests, including non-finite input |
+| 1.2 | `ports!`, `Modulate`, `Share`, infos, units | Forgetting a port or a voice field fails to compile (compile-fail tests) |
+| 1.3 | Route maths: depth, curves, clamp, glides, soft limiter, MUTE ALL | Unit tests, including non-finite input |
 | 1.4 | `Engine`: folding, `glide_ms`, resampling to the engine's rate, sources made from output and MIDI | No allocation or lock while rendering, checked by a test allocator |
 | 1.5 | Loopback link with the fixed delay | Random host order and block sizes give identical output |
 | 1.6 | **Conformance tests**, one function every plugin calls | Each deliberately broken toy synth is caught: silent source, dead destination, changed id, unlisted parameter, output changed when unrouted |
@@ -39,10 +39,10 @@ design. The link crate has a sandbox test of its own now, so the spike's CI runs
 | 2.1 | Instances on iceoryx2: unique ids, duplicate detection, crash recovery | Killing a process frees its id; a duplicated instance gets a new one |
 | 2.2 | Lanes on demand, the 64-lane limit | Three processes: one source moves two receivers |
 | 2.3 | Run-time self-check: folder usable, data in time, delay raised when late | Each failure forced in a test; the synth still plays and the page says why |
-| 2.4 | Routes, amounts, edit requests, UNDO | The third process edits a route between the other two |
+| 2.4 | Routes, edit requests, UNDO | The third process edits a route between the other two |
 | 2.5 | Versions side by side | Builds with an older and a newer layout run together; the page says NEEDS UPDATE |
 | 2.6 | Fuzz what is read from other instances | An hour of random contents: no crash, no out-of-range read |
-| 2.7 | The page: grid, route list, ALL, SPREAD, meters, only colours from the active skin | Snapshot in every skin; usable at 1280 × 960 with one to ten synths |
+| 2.7 | The page: grid, route list, meters, only colours from the active skin | Snapshot in every skin; usable at 1280 × 960 with one to ten synths |
 
 ## Step 3. Heliosyn, and the first draft of the skill
 
@@ -50,7 +50,7 @@ Done together on purpose: **every step taken in Heliosyn is written into the ski
 
 | # | Task | Done when |
 |---|---|---|
-| 3.1 | Heliosyn: eight destinations, all sources, Ext In, XMOD tab, macros | Conformance passes; bit-identical unrouted; one LFO moves every open Heliosyn |
+| 3.1 | Heliosyn: eight destinations, all sources, Ext In, XMOD tab, macros | Conformance passes; bit-identical unrouted; one Heliosyn's LFO moves another |
 | 3.2 | Heliosyn: every remaining parameter is a port or `NotShared` | Conformance |
 | 3.3 | Skill draft: `SKILL.md`, `native.md`, `timing.md`, `page.md`, templates, scripts | Its examples compile as doc tests |
 | 3.4 | Marketplace and plugin files, install instructions in the README | `claude plugin validate` passes; installs from the repo |
@@ -75,7 +75,7 @@ The hooks are found and tried in a scratch copy. This step makes them real.
 
 | # | Task | Done when |
 |---|---|---|
-| 5.1 | VXT and Heliosyn together, in a small test host in CI that plays a song and varies order and block size | A Heliosyn LFO moves all; VXT modulates Heliosyn's filter at audio rate; the delay is constant |
+| 5.1 | VXT and Heliosyn together, in a small test host in CI that plays a song and varies order and block size | A Heliosyn LFO moves VXT; VXT modulates Heliosyn's filter at audio rate; the delay is constant |
 | 5.2 | A manual check in whichever hosts you use | Connected, and saving a project keeps routes edited from another synth's page |
 | 5.3 | Freeze layout version 1 | Written down, with a test that fails if it changes |
 | 5.4 | Release crates and skill as 1.0 with one version number, then the two synths | Tagged; both synths depend on the tag |

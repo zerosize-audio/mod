@@ -4,10 +4,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use zerosize_xmod::{
-    DestInfo, DestRole, Fold, ModBlock, Modulate, PortId, Rate, Scope, Share, SourceInfo, SourceRole, Unit, Voice,
-    ports,
-};
+use zerosize_xmod::{DestInfo, Fold, ModBlock, Modulate, PortId, Rate, Scope, Share, SourceInfo, Unit, Voice, ports};
 
 /// The synth's parameters, all from 0 to 1.
 #[derive(Clone, Copy, Debug)]
@@ -238,27 +235,25 @@ impl Modulate for Native {
             fold: Fold::Sum,
             glide_ms: 0.0,
             bipolar: true,
-            role: None,
         };
-        let slow = |id, name, bipolar, role| SourceInfo {
+        let slow = |id, name, bipolar| SourceInfo {
             group: "MOD",
             rate: Rate::Control,
             fold: Fold::Newest,
             bipolar,
-            role: Some(role),
             ..audio(id, name)
         };
         Share::Shared(match source {
             Source::Osc1 => audio("osc1", "OSC 1"),
             Source::Osc2 => audio("osc2", "OSC 2"),
             Source::Filter => audio("filter", "FILTER"),
-            Source::Env => slow("env", "ENV", false, SourceRole::Env),
-            Source::Lfo => slow("lfo", "LFO", true, SourceRole::Lfo),
+            Source::Env => slow("env", "ENV", false),
+            Source::Lfo => slow("lfo", "LFO", true),
         })
     }
 
     fn dest(dest: Dest) -> Share<DestInfo> {
-        let param = |id, group, name, role| DestInfo {
+        let param = |id, group, name| DestInfo {
             id: PortId(id),
             group,
             name,
@@ -266,25 +261,24 @@ impl Modulate for Native {
             scope: Scope::Voice,
             unit: Unit::Normalized,
             max_depth: 1.0,
-            role,
         };
         let unit = |unit, max_depth, info| DestInfo { unit, max_depth, ..info };
         Share::Shared(match dest {
-            Dest::Pitch => unit(Unit::Semitones, 60.0, param("pitch", "OSC", "PITCH", Some(DestRole::Pitch))),
-            Dest::AudioIn => unit(Unit::Sample, 2.0, param("audio_in", "FILTER", "AUDIO IN", Some(DestRole::AudioIn))),
-            Dest::Detune => param("detune", "OSC", "DETUNE", None),
-            Dest::Mix => param("mix", "OSC", "MIX", None),
-            Dest::Fm => param("fm", "OSC", "FM", Some(DestRole::Shape)),
-            Dest::Cutoff => unit(Unit::Octaves, 10.0, param("cutoff", "FILTER", "CUTOFF", Some(DestRole::Cutoff))),
-            Dest::Resonance => param("resonance", "FILTER", "RESONANCE", Some(DestRole::Resonance)),
-            Dest::LfoRate => param("lfo_rate", "LFO", "RATE", None),
-            Dest::Vibrato => param("vibrato", "LFO", "VIBRATO", None),
-            Dest::Attack => param("attack", "ENV", "ATTACK", None),
-            Dest::Decay => param("decay", "ENV", "DECAY", None),
-            Dest::Sustain => param("sustain", "ENV", "SUSTAIN", None),
-            Dest::Release => param("release", "ENV", "RELEASE", None),
-            Dest::Level => unit(Unit::Gain, 2.0, param("level", "OUT", "LEVEL", Some(DestRole::Level))),
-            Dest::Pan => param("pan", "OUT", "PAN", Some(DestRole::Pan)),
+            Dest::Pitch => unit(Unit::Semitones, 60.0, param("pitch", "OSC", "PITCH")),
+            Dest::AudioIn => unit(Unit::Sample, 2.0, param("audio_in", "FILTER", "AUDIO IN")),
+            Dest::Detune => param("detune", "OSC", "DETUNE"),
+            Dest::Mix => param("mix", "OSC", "MIX"),
+            Dest::Fm => param("fm", "OSC", "FM"),
+            Dest::Cutoff => unit(Unit::Octaves, 10.0, param("cutoff", "FILTER", "CUTOFF")),
+            Dest::Resonance => param("resonance", "FILTER", "RESONANCE"),
+            Dest::LfoRate => param("lfo_rate", "LFO", "RATE"),
+            Dest::Vibrato => param("vibrato", "LFO", "VIBRATO"),
+            Dest::Attack => param("attack", "ENV", "ATTACK"),
+            Dest::Decay => param("decay", "ENV", "DECAY"),
+            Dest::Sustain => param("sustain", "ENV", "SUSTAIN"),
+            Dest::Release => param("release", "ENV", "RELEASE"),
+            Dest::Level => unit(Unit::Gain, 2.0, param("level", "OUT", "LEVEL")),
+            Dest::Pan => param("pan", "OUT", "PAN"),
         })
     }
 

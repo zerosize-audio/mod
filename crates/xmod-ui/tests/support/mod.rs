@@ -6,8 +6,8 @@ pub mod raster;
 use egui::{Context, Event, FullOutput, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2, pos2, vec2};
 use zerosize_ui::{Header, Skin, TabBar, metrics};
 use zerosize_xmod::{
-    Clock, DestInfo, DestRole, Engine, Fold, Format, From, ModBlock, Modulate, Panel, PortId, Rate, Route, Scope,
-    Share, SourceInfo, SourceRole, Spread, Studio, SynthInfo, To, Unit, ports,
+    Address, Clock, DestInfo, Engine, Fold, Format, ModBlock, Modulate, Panel, PortId, Rate, Scope, Share, SourceInfo,
+    Studio, SynthInfo, Unit, ports,
 };
 use zerosize_xmod_ui::Xmod;
 
@@ -25,30 +25,30 @@ impl<const FILTER: bool> Modulate for Demo<FILTER> {
     type Dest = Dest;
 
     fn source(source: Source) -> Share<SourceInfo> {
-        let (id, group, name, rate, role) = match source {
-            Source::Lfo1 => ("lfo1", "LFO", "LFO 1", Rate::Control, Some(SourceRole::Lfo)),
-            Source::Lfo2 => ("lfo2", "LFO", "LFO 2", Rate::Control, None),
-            Source::Env2 => ("env2", "ENV", "ENV 2", Rate::Control, Some(SourceRole::Env)),
-            Source::Osc1 => ("osc1", "OSC", "OSC 1", Rate::Audio, None),
-            Source::Voice => ("voice", "OSC", "VOICE", Rate::Audio, None),
+        let (id, group, name, rate) = match source {
+            Source::Lfo1 => ("lfo1", "LFO", "LFO 1", Rate::Control),
+            Source::Lfo2 => ("lfo2", "LFO", "LFO 2", Rate::Control),
+            Source::Env2 => ("env2", "ENV", "ENV 2", Rate::Control),
+            Source::Osc1 => ("osc1", "OSC", "OSC 1", Rate::Audio),
+            Source::Voice => ("voice", "OSC", "VOICE", Rate::Audio),
         };
         let (scope, fold, glide_ms, bipolar) = (Scope::Global, Fold::Sum, 0.0, true);
-        Share::Shared(SourceInfo { id: PortId(id), group, name, rate, scope, fold, glide_ms, bipolar, role })
+        Share::Shared(SourceInfo { id: PortId(id), group, name, rate, scope, fold, glide_ms, bipolar })
     }
 
     fn dest(dest: Dest) -> Share<DestInfo> {
-        let (id, group, name, unit, max_depth, role) = match dest {
-            Dest::Pitch => ("pitch", "OSC", "PITCH", Unit::Semitones, 48.0, Some(DestRole::Pitch)),
-            Dest::Time => ("osc1.time", "OSC 1", "TIME", Unit::Normalized, 1.0, None),
-            Dest::Cutoff => ("cutoff", "FILTER", "CUTOFF", Unit::Octaves, 5.0, Some(DestRole::Cutoff)),
-            Dest::Level => ("level", "AMP", "LEVEL", Unit::Gain, 1.0, Some(DestRole::Level)),
-            Dest::AudioIn => ("audio_in", "EXT", "EXT IN", Unit::Sample, 1.0, Some(DestRole::AudioIn)),
+        let (id, group, name, unit, max_depth) = match dest {
+            Dest::Pitch => ("pitch", "OSC", "PITCH", Unit::Semitones, 48.0),
+            Dest::Time => ("osc1.time", "OSC 1", "TIME", Unit::Normalized, 1.0),
+            Dest::Cutoff => ("cutoff", "FILTER", "CUTOFF", Unit::Octaves, 5.0),
+            Dest::Level => ("level", "AMP", "LEVEL", Unit::Gain, 1.0),
+            Dest::AudioIn => ("audio_in", "EXT", "EXT IN", Unit::Sample, 1.0),
         };
         if !FILTER && matches!(dest, Dest::Cutoff) {
             return Share::NotShared { id: PortId(id), why: "it has no filter" };
         }
         let (rate, scope) = (Rate::Audio, Scope::Global);
-        Share::Shared(DestInfo { id: PortId(id), group, name, rate, scope, unit, max_depth, role })
+        Share::Shared(DestInfo { id: PortId(id), group, name, rate, scope, unit, max_depth })
     }
 
     fn inventory(&self) -> Vec<String> {
@@ -146,23 +146,18 @@ impl Rack {
         self.tick();
     }
 
-    pub fn from(&self, synth: usize, port: &str) -> From {
-        From::Port { instance: self.panels[synth].id(), port: port.into() }
-    }
-
-    pub fn to(&self, synth: usize, port: &str) -> To {
-        To::Port { instance: self.panels[synth].id(), port: port.into() }
+    pub fn port(&self, synth: usize, port: &str) -> Address {
+        Address { instance: self.panels[synth].id(), port: port.into() }
     }
 
     /// Routes like those in the mockup, as far as there are synths for them.
     pub fn connect_some(&mut self) {
         let n = self.panels.len();
         let panel = self.panels[0].clone();
-        let mut all = Route::new(self.from(0, "lfo1"), To::All(DestRole::Cutoff), 1.4);
-        all.spread = Spread::Beats(0.5);
-        panel.put(all.clone()).unwrap();
-        panel.connect(self.from(0, "lfo2"), To::All(DestRole::Pitch), -7.0).unwrap();
         for (from, source, to, dest, depth) in [
+            (0, "lfo1", 1, "cutoff", 1.4),
+            (0, "lfo1", 3, "cutoff", -0.8),
+            (0, "lfo2", 1, "pitch", -7.0),
             (0, "env2", 1, "osc1.time", 0.4),
             (1, "xmod.audio", 2, "audio_in", 0.6),
             (1, "xmod.level", 4, "cutoff", 1.0),
@@ -174,16 +169,7 @@ impl Rack {
             (5, "xmod.gate", 3, "cutoff", 0.7),
         ] {
             if from < n && to < n {
-                panel.connect(self.from(from, source), self.to(to, dest), depth).unwrap();
-            }
-        }
-        if n > 1 {
-            panel.connect(From::All(SourceRole::Audio), self.to(1, "audio_in"), 0.5).unwrap();
-        }
-        self.tick();
-        for (synth, amount) in [(3, -0.6), (5, 0.0)] {
-            if synth < n {
-                panel.set_amount(self.panels[synth].id(), all.id, amount);
+                panel.connect(self.port(from, source), self.port(to, dest), depth).unwrap();
             }
         }
         self.play(120);

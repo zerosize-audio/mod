@@ -177,10 +177,6 @@ impl<M: Modulate> Conformance<M> {
             if !(info.max_depth.is_finite() && info.max_depth > 0.0) {
                 problems.push(format!("{}: max_depth is {}", info.id.0, info.max_depth));
             }
-            if let Some(role) = info.role.filter(|r| r.unit() != info.unit) {
-                let (id, unit, wanted) = (info.id.0, info.unit, role.unit());
-                problems.push(format!("{id}: is measured in {unit:?}, but {role:?} needs {wanted:?}"));
-            }
         }
         for id in (self.new)().inventory() {
             if !ids.contains(id.as_str()) {

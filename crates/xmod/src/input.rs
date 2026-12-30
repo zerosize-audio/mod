@@ -5,7 +5,6 @@
 //! position is used once, to find that constant.
 
 use crate::{
-    Spread,
     link::{CHUNK, CONTROL_STEP, Chunk, Head, LaneReader},
     math::{Glide, Sinc, sane_sample},
     plan::RouteState,
@@ -23,7 +22,6 @@ pub(crate) struct Now<'a> {
     pub(crate) stream: f64,
     pub(crate) song: f64,
     pub(crate) playing: bool,
-    pub(crate) tempo: f64,
     /// The host's sample rate.
     pub(crate) rate: f64,
     /// Host frames per engine frame.
@@ -84,14 +82,7 @@ impl Line {
     }
 
     /// Fills `out` with the source, at the engine's rate. The state is `Waiting` or `OtherRate` if there is no signal.
-    pub(crate) fn fetch(
-        &mut self,
-        now: &Now<'_>,
-        control: bool,
-        spread: Spread,
-        window: &mut [f32],
-        out: &mut [f32],
-    ) -> RouteState {
+    pub(crate) fn fetch(&mut self, now: &Now<'_>, control: bool, window: &mut [f32], out: &mut [f32]) -> RouteState {
         let Some(head) = self.reader.head().filter(Head::is_plausible) else { return RouteState::Waiting };
         let moved = head.end != self.seen;
         self.seen = head.end;
@@ -110,9 +101,7 @@ impl Line {
         let host_frames = out.len() as f64 * now.ratio;
         let offset = self.align(&head, now, control, host_frames);
 
-        let reach = if control { 1e6 } else { MAX_DELAY as f64 };
-        let extra = (spread.seconds(now.tempo) * now.rate).min(reach).round();
-        let start = now.stream + offset as f64 - self.delay as f64 - extra;
+        let start = now.stream + offset as f64 - self.delay as f64;
         let step = if control { CONTROL_STEP as f64 } else { 1.0 };
         let (start, ratio) = (start / step, now.ratio / step);
         let end = start + (out.len() - 1) as f64 * ratio;

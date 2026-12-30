@@ -16,7 +16,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 | Tests | What they show |
 |---|---|
 | `xmod/tests/timing.rs` | The same output for any host order and block size; rates; loops; late and missing data |
-| `xmod/tests/panel.rs` | Routes, amounts, UNDO, names, saved projects, copied tracks |
+| `xmod/tests/panel.rs` | Routes, UNDO, names, saved projects, copied tracks |
 | `xmod/tests/voices.rs` | How voices become one signal |
 | `xmod/tests/no_alloc.rs` | Rendering allocates nothing |
 | `xmod/tests/broken.rs` | The conformance tests find every mistake they claim to find |
@@ -44,8 +44,7 @@ cargo run -p zerosize-xmod-ui --example snapshot -- target/snapshots
 Synths are released at different times, so an old one and a new one often run together.
 
 - **Adding a field** to a card, route or edit: give it `#[serde(default)]`. Older synths ignore it. `LAYOUT` stays.
-- **A new unit, role, curve or kind of edit:** `LAYOUT` stays too. Older synths skip the port, route or edit that uses it, and
-  see a port with an unknown role as one without a role.
+- **A new unit, curve or kind of edit:** `LAYOUT` stays too. Older synths skip the port, route or edit that uses it.
 - **Anything else** in `memory.rs`, a new meaning of a field, or **another version of iceoryx2**: raise `LAYOUT` in
   `xmod-link/src/lib.rs`. The two kinds of synth then no longer connect, and the page says which one needs an update.
 - **The register** (`register.rs`: file names, locks and the JSON in them) never changes. It is how versions find each other.

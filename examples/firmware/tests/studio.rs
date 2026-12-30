@@ -2,7 +2,7 @@
 
 use example_firmware::Instrument;
 use example_native::Native;
-use zerosize_xmod::{Clock, Engine, Format, From, Modulate, Panel, SourceRole, Studio, SynthInfo, To};
+use zerosize_xmod::{Address, Clock, Engine, Format, Modulate, Panel, Studio, SynthInfo};
 
 const FORMAT: Format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 256, engine_buffer: 256 };
 
@@ -36,17 +36,16 @@ fn session(connect: impl Fn(&Panel, &Panel)) -> [Vec<f32>; 2] {
 
 #[test]
 fn they_modulate_each_other() {
-    let port = |p: &Panel, port: &str| From::Port { instance: p.id(), port: port.into() };
-    let to = |p: &Panel, port: &str| To::Port { instance: p.id(), port: port.into() };
+    let port = |p: &Panel, port: &str| Address { instance: p.id(), port: port.into() };
     let alone = session(|_, _| {});
     let one_way = session(|n, f| {
-        n.connect(port(f, "voices"), to(n, "pitch"), 5.0).unwrap();
+        n.connect(port(f, "voices"), port(n, "pitch"), 5.0).unwrap();
     });
     assert!(alone[0] != one_way[0] && alone[1] == one_way[1]);
     let both = session(|n, f| {
-        n.connect(port(f, "voices"), to(n, "pitch"), 5.0).unwrap();
-        n.connect(port(n, "osc1"), to(f, "pitch"), 5.0).unwrap();
-        f.connect(From::All(SourceRole::Lfo), to(f, "volume"), 0.5).unwrap();
+        n.connect(port(f, "voices"), port(n, "pitch"), 5.0).unwrap();
+        n.connect(port(n, "osc1"), port(f, "pitch"), 5.0).unwrap();
+        f.connect(port(n, "lfo"), port(f, "volume"), 0.5).unwrap();
     });
     assert!(both.iter().zip(&alone).all(|(x, y)| x != y));
     assert!(both.iter().flatten().all(|x| x.is_finite() && x.abs() < 4.0));

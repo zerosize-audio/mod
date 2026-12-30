@@ -57,9 +57,9 @@ fn rendering_does_not_touch_the_heap() {
             0 | 1 => {
                 let from = ["audio", "control", "xmod.audio", "xmod.level"][random.below(4) as usize];
                 let to = ["audio_in", "control_in", "pitch"][random.below(3) as usize];
-                slots[a].panel.connect(slots[a].from(from), slots[b].to(to), 0.1).unwrap();
+                slots[a].panel.connect(slots[a].port(from), slots[b].port(to), 0.1).unwrap();
             }
-            2 => drop(slots[a].panel.connect(slots[a].from("control"), To::All(DestRole::Pitch), 1.0)),
+            2 => drop(slots[a].panel.connect(slots[a].port("control"), slots[b].port("pitch"), 1.0)),
             3 | 4 => {
                 let routes = slots[a].panel.routes();
                 if let Some(route) = routes.get(random.below(8) as usize) {

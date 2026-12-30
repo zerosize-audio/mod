@@ -14,8 +14,8 @@ fn studio_run(seed: Option<u64>, loop_at: Option<f64>) -> Vec<Vec<[f32; 2]>> {
     let mut slots: Vec<Slot> = (0..3).map(|_| Slot::new(&studio, FORMAT)).collect();
     for (from, to) in [(0, 1), (1, 0), (2, 0), (2, 1), (1, 1)] {
         let (from, to) = (&slots[from], &slots[to]);
-        from.panel.connect(from.from("audio"), to.to("audio_in"), 0.5).unwrap();
-        from.panel.connect(from.from("control"), to.to("control_in"), 0.25).unwrap();
+        from.panel.connect(from.port("audio"), to.port("audio_in"), 0.5).unwrap();
+        from.panel.connect(from.port("control"), to.port("control_in"), 0.25).unwrap();
     }
     settle(&slots);
     let mut random = Random(seed.unwrap_or(1));
@@ -73,8 +73,8 @@ fn a_looping_song_does_not_disturb_routes() {
 fn pair(source: Format, receiver: Format) -> Vec<Slot> {
     let studio = Studio::loopback();
     let slots = vec![Slot::new(&studio, source), Slot::new(&studio, receiver)];
-    slots[1].panel.connect(slots[0].from("audio"), slots[1].to("audio_in"), 1.0).unwrap();
-    slots[1].panel.connect(slots[0].from("control"), slots[1].to("control_in"), 1.0).unwrap();
+    slots[1].panel.connect(slots[0].port("audio"), slots[1].port("audio_in"), 1.0).unwrap();
+    slots[1].panel.connect(slots[0].port("control"), slots[1].port("control_in"), 1.0).unwrap();
     settle(&slots);
     slots
 }
@@ -249,7 +249,7 @@ fn nonsense_from_a_source_stays_there() {
 #[test]
 fn a_loop_of_two_synths_stays_within_limits() {
     let mut slots = pair(FORMAT, FORMAT);
-    slots[0].panel.connect(slots[1].from("audio"), slots[0].to("audio_in"), 4.0).unwrap();
+    slots[0].panel.connect(slots[1].port("audio"), slots[0].port("audio_in"), 4.0).unwrap();
     for slot in &mut slots {
         slot.synth.feedback = 4.0;
     }

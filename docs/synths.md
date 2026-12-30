@@ -17,9 +17,9 @@ twice. File names and lines refer to the commits in the last section and will dr
 | eight-rs | Audio thread | 48 kHz | Not reported | 8 controllers, 7-bit | Small FSVR change, prototyped | 6 |
 | K5000RS | Worker | 44.1 kHz | ≥512 fr | Pitch, cutoff, amp per voice, 1.4 kHz | Small to medium | 4 |
 
-### Roles, for routes to ALL
+### The usual destinations
 
-Which port each synth moves when one source is routed to every synth. "–" means the synth is skipped.
+Where each synth's pitch, cutoff and so on are. "–" means it has none.
 
 | Synth | PITCH | CUTOFF | RESONANCE | SHAPE | LEVEL | PAN | AUDIO IN |
 |---|---|---|---|---|---|---|---|

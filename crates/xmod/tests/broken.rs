@@ -39,19 +39,18 @@ impl<const BUG: u8> Modulate for Toy<BUG> {
                 fold: Fold::Sum,
                 glide_ms: 0.0,
                 bipolar: true,
-                role: None,
             }),
             Source::Hidden => Share::NotShared { id: PortId("hidden"), why: "for the test" },
         }
     }
 
     fn dest(dest: Dest) -> Share<DestInfo> {
-        let (id, unit, role) = match dest {
-            Dest::Level => ("level", Unit::Gain, DestRole::Level),
-            Dest::Pitch => ("pitch", Unit::Semitones, DestRole::Pitch),
+        let (id, unit) = match dest {
+            Dest::Level => ("level", Unit::Gain),
+            Dest::Pitch => ("pitch", Unit::Semitones),
         };
-        let (group, name, rate, scope, role) = ("OUT", id, Rate::Audio, Scope::Global, Some(role));
-        Share::Shared(DestInfo { id: PortId(id), group, name, rate, scope, unit, max_depth: 12.0, role })
+        let (group, name, rate, scope) = ("OUT", id, Rate::Audio, Scope::Global);
+        Share::Shared(DestInfo { id: PortId(id), group, name, rate, scope, unit, max_depth: 12.0 })
     }
 
     fn inventory(&self) -> Vec<String> {
@@ -137,7 +136,7 @@ fn a_changed_sound_is_found() {
 struct Muddled;
 
 ports! { enum Out { Shouting, Reserved, NoReason, Nameless, Glide } }
-ports! { enum In { Twice, Again, Nameless, Depth, Units } }
+ports! { enum In { Twice, Again, Nameless, Depth } }
 
 impl Modulate for Muddled {
     type Source = Out;
@@ -153,18 +152,17 @@ impl Modulate for Muddled {
         };
         let (rate, scope, fold) = (Rate::Control, Scope::Global, Fold::Newest);
         let id = PortId(id);
-        Share::Shared(SourceInfo { id, group: "OUT", name, rate, scope, fold, glide_ms, bipolar: true, role: None })
+        Share::Shared(SourceInfo { id, group: "OUT", name, rate, scope, fold, glide_ms, bipolar: true })
     }
 
     fn dest(dest: In) -> Share<DestInfo> {
-        let (id, name, max_depth, role) = match dest {
-            In::Twice | In::Again => ("twice", "TWICE", 1.0, None),
-            In::Nameless => ("nameless_in", "", 1.0, None),
-            In::Depth => ("depth", "DEPTH", 0.0, None),
-            In::Units => ("units", "UNITS", 1.0, Some(DestRole::Pitch)),
+        let (id, name, max_depth) = match dest {
+            In::Twice | In::Again => ("twice", "TWICE", 1.0),
+            In::Nameless => ("nameless_in", "", 1.0),
+            In::Depth => ("depth", "DEPTH", 0.0),
         };
         let (rate, scope, unit) = (Rate::Control, Scope::Global, Unit::Normalized);
-        Share::Shared(DestInfo { id: PortId(id), group: "IN", name, rate, scope, unit, max_depth, role })
+        Share::Shared(DestInfo { id: PortId(id), group: "IN", name, rate, scope, unit, max_depth })
     }
 
     fn inventory(&self) -> Vec<String> {
@@ -189,7 +187,6 @@ fn every_wrong_declaration_is_found() {
         "glide: glide_ms is NaN",
         "twice: two ports have this id",
         "depth: max_depth is 0",
-        "units: is measured in Normalized, but Pitch needs Semitones",
         "nowhere: an exemption needs a port and a reason",
         "depth: an exemption needs a port and a reason",
         "the synth is silent while keys 48, 55 and 64 are held",

@@ -72,15 +72,12 @@ fn answer(slot: &mut Slot, question: &str) -> String {
             "ok".into()
         }
         ["connect", from, to] => {
-            let from = From::Port { instance: id(from), port: "control".into() };
-            let to = match to {
-                "ALL" => To::All(DestRole::Shape),
-                to => To::Port { instance: id(to), port: "control_in".into() },
-            };
+            let from = Address { instance: id(from), port: "control".into() };
+            let to = Address { instance: id(to), port: "control_in".into() };
             format!("{:?}", panel.connect(from, to, 0.5).is_ok())
         }
-        ["depth", depth] => {
-            let mut route = panel.routes()[0].clone();
+        ["depth", to, depth] => {
+            let mut route = panel.routes().into_iter().find(|r| r.to.instance == id(to)).unwrap();
             route.depth = depth.parse().unwrap();
             format!("{:?}", panel.put(route).is_ok())
         }
@@ -169,20 +166,22 @@ impl Synth {
 fn one_process_moves_two_others_and_a_third_edits() {
     let folder = folder();
     let [mut a, mut b, mut c] = [(); 3].map(|()| Synth::start(&folder, None));
-    let id = a.ask("id");
+    let [id, at_b, at_c] = [&mut a, &mut b, &mut c].map(|synth| synth.ask("id"));
     for synth in [&mut a, &mut b, &mut c] {
         synth.expect("synths", "3");
     }
     a.ask("send half");
-    assert_eq!(b.ask(&format!("connect {id} ALL")), "true");
+    for target in [&at_c, &at_b] {
+        assert_eq!(a.ask(&format!("connect {id} {target}")), "true");
+    }
     b.expect("heard", "0.25");
     c.expect("heard", "0.25");
     assert_eq!(a.ask("heard"), "0");
-    c.expect("routes", "1");
-    // The route is stored at A and heard at B and C. Each of them can change it.
-    c.ask("depth -1");
+    c.expect("routes", "2");
+    // Each of them can change any route, also one between two others.
+    c.ask(&format!("depth {at_b} -1"));
     b.expect("heard", "-0.5");
-    c.expect("heard", "-0.5");
+    c.expect("heard", "0.25");
     c.ask("undo");
     b.expect("heard", "0.25");
     a.expect("states", "[Live, Live]");

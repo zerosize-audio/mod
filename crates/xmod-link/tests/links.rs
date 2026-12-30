@@ -60,8 +60,8 @@ fn audio_arrives_exactly_and_without_allocations() {
     let mut slots = studios.map(|s| Slot::new(&s, FORMAT));
     wait(&slots, || slots.iter().all(|s| s.panel.instances().len() == 2));
     // An edit by post, a lane each way.
-    slots[0].panel.connect(slots[0].from("audio"), slots[1].to("audio_in"), 1.0).unwrap();
-    slots[0].panel.connect(slots[1].from("audio"), slots[0].to("audio_in"), 1.0).unwrap();
+    slots[0].panel.connect(slots[0].port("audio"), slots[1].port("audio_in"), 1.0).unwrap();
+    slots[0].panel.connect(slots[1].port("audio"), slots[0].port("audio_in"), 1.0).unwrap();
     wait(&slots, || slots.iter().all(|s| s.panel.status().len() == 2));
     settle(&slots);
     let (mut left, mut right) = (vec![0.0; 512], vec![0.0; 512]);
@@ -121,7 +121,7 @@ fn closing_leaves_nothing_behind() {
     let folder = folder();
     let studio = Studio::manual(Shared::open(&folder, 1).unwrap());
     let mut slots = [Slot::new(&studio, FORMAT), Slot::new(&studio, FORMAT)];
-    slots[0].panel.connect(slots[0].from("audio"), slots[1].to("audio_in"), 1.0).unwrap();
+    slots[0].panel.connect(slots[0].port("audio"), slots[1].port("audio_in"), 1.0).unwrap();
     play(&mut slots, &mut 0.0, 10);
     drop((slots, studio));
     drop(Shared::open(&folder, 1).unwrap());
@@ -144,7 +144,7 @@ fn the_longest_path_works_and_others_are_refused_with_a_reason() {
     assert_eq!(long.to_str().unwrap().len(), 130);
     let studios = [(); 2].map(|()| Studio::manual(Shared::open(&long, 1).unwrap()));
     let slots = studios.map(|s| Slot::new(&s, FORMAT));
-    slots[0].panel.connect(slots[0].from("audio"), slots[0].to("audio_in"), 1.0).unwrap();
+    slots[0].panel.connect(slots[0].port("audio"), slots[0].port("audio_in"), 1.0).unwrap();
     wait(&slots, || slots[1].panel.routes().len() == 1);
 
     for bad in [base.join("José"), base.join("x".repeat(200))] {

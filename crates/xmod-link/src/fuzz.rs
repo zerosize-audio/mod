@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{FORMAT, Random, Slot};
 use zerosize_xmod::{
-    Card, Clock, Curve, DestRole, Edit, From, InstanceId, Rate, Route, RouteId, Shape, SourceRole, Spread, Studio, To,
+    Address, Card, Clock, Curve, Edit, InstanceId, Rate, Route, RouteId, Shape, Studio,
     link::{CHUNK, Chunk, Head, LaneWriter},
 };
 
@@ -61,32 +61,22 @@ fn head(random: &mut Random, stream: f64) -> Head {
 fn route(random: &mut Random, me: InstanceId, victim: InstanceId) -> Route {
     let port = |r: &mut Random| ["audio", "control", "xmod.level", "", "nothing"][r.below(5) as usize].to_owned();
     let instance = |r: &mut Random| [me, victim, InstanceId(3)][r.below(3) as usize];
-    let from = match random.below(4) {
-        0 => From::All(SourceRole::Lfo),
-        _ => From::Port { instance: instance(random), port: port(random) },
-    };
+    let from = Address { instance: instance(random), port: port(random) };
     let dest = ["audio_in", "control_in", "pitch", "?"][random.below(4) as usize].to_owned();
-    let to = match random.below(2) {
-        0 => To::All([DestRole::Pitch, DestRole::AudioIn, DestRole::Shape][random.below(3) as usize]),
-        _ => To::Port { instance: instance(random), port: dest },
-    };
+    let to = Address { instance: instance(random), port: dest };
     let mut route = Route::new(from, to, number(random) as f32);
     route.curve = Curve {
         shape: [Shape::Linear, Shape::Squared, Shape::S][random.below(3) as usize],
         inverted: random.below(2) > 0,
     };
-    let spread = number(random) as f32;
-    route.spread = if random.below(2) > 0 { Spread::Time(spread) } else { Spread::Beats(spread) };
-    route.include_self = random.below(2) > 0;
     route
 }
 
 fn edit(random: &mut Random, me: InstanceId, victim: InstanceId) -> Edit {
-    match random.below(5) {
-        0 => Edit::Amount(RouteId(random.below(50)), number(random) as f32),
-        1 => Edit::Remove(RouteId(random.below(50))),
-        2 => Edit::Rename("\u{0}\u{202e}x".repeat(random.below(30) as usize)),
-        3 => Edit::MuteAll(random.below(8) == 0),
+    match random.below(4) {
+        0 => Edit::Remove(RouteId(random.below(50))),
+        1 => Edit::Rename("\u{0}\u{202e}x".repeat(random.below(30) as usize)),
+        2 => Edit::MuteAll(random.below(8) == 0),
         _ => Edit::Put(route(random, me, victim)),
     }
 }
@@ -130,7 +120,6 @@ fn nonsense_from_a_neighbour_does_no_harm() {
         if random.below(8) == 0 {
             let mut card: Card = like.clone();
             card.routes = (0..random.below(6)).map(|_| route(&mut random, me, target)).collect();
-            card.amounts = [(RouteId(random.below(50)), number(&mut random) as f32)].into();
             card.lanes_full = random.below(9) == 0;
             let mut text = serde_json::to_vec(&card).unwrap();
             if random.below(3) == 0 {

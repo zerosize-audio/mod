@@ -4,9 +4,9 @@ use std::cell::RefCell;
 
 use egui::{Align2, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use zerosize_ui::{Icon, Skin, Type, entry, metrics, paint_tracked, text, tracked_width};
-use zerosize_xmod::Route;
+use zerosize_xmod::{InstanceId, Route};
 
-use crate::{Axis, Studio, Xmod, words};
+use crate::{Cell, Studio, Xmod, words};
 
 /// Synths in view at once.
 const VIEW: usize = 6;
@@ -34,9 +34,8 @@ impl Xmod {
         let mine = studio.cards.iter().position(|c| c.id == studio.me).unwrap_or(0);
         let scroll = self.scroll.unwrap_or([(mine + 1).saturating_sub(VIEW); 2]).map(|first| first.min(count - shown));
         self.scroll = Some(scroll);
-        let axes = |first: usize| studio.cards[first..first + shown].iter().map(|c| Axis::Synth(c.id));
-        let rows: Vec<Axis> = axes(scroll[0]).chain([Axis::All]).collect();
-        let columns: Vec<Axis> = [Axis::All].into_iter().chain(axes(scroll[1])).collect();
+        let selected = self.selected.unwrap_or_else(|| studio.first_cell());
+        let [rows, columns] = scroll.map(|first| studio.cards[first..first + shown].iter().map(|c| c.id));
         let column_w = ((rect.width() - NAMES_W) / columns.len() as f32).min(COLUMN_W);
         let left = rect.left() + NAMES_W;
         let top = rect.top() + HEAD_H - 20.0;
@@ -48,17 +47,17 @@ impl Xmod {
         self.pager(ui, pos2(rect.left(), name_y), "SOURCES", "↓", 0, count);
         self.notices(ui, pos2(rect.right(), head_y), rect.right() - left - 330.0);
 
-        for (i, axis) in columns.iter().enumerate() {
+        for (i, id) in columns.clone().enumerate() {
             let x = left + (i as f32 + 0.5) * column_w;
-            let (name, below, is_me) = title(studio, *axis, "EVERY SYNTH");
+            let (name, below, is_me) = title(studio, id);
             write(ui, pos2(x, name_y), Align2::CENTER_CENTER, &name, NAME, column_w - 12.0, skin.ink);
             let color = if is_me { skin.accent } else { skin.ink_2() };
             write(ui, pos2(x, name_y + 17.0), Align2::CENTER_CENTER, &below, Type::SUBLABEL, column_w - 12.0, color);
         }
-        for (i, axis) in rows.iter().enumerate() {
+        for (i, id) in rows.clone().enumerate() {
             let row = Rect::from_min_size(pos2(rect.left(), top + i as f32 * ROW_H), vec2(NAMES_W, ROW_H));
-            let (name, below, is_me) = title(studio, *axis, "SUM OF ALL OTHERS");
-            if !self.rename(ui, row, *axis, &name) {
+            let (name, below, is_me) = title(studio, id);
+            if !self.rename(ui, row, id, &name) {
                 let at = pos2(row.left(), row.center().y - if below.is_empty() { 0.0 } else { 9.0 });
                 write(ui, at, Align2::LEFT_CENTER, &name, NAME, NAMES_W - 12.0, skin.ink);
             }
@@ -74,10 +73,10 @@ impl Xmod {
         for i in 0..=columns.len() {
             ui.painter().vline(left + i as f32 * column_w, top..=bottom, line);
         }
-        for (y, from) in rows.iter().enumerate() {
-            for (x, to) in columns.iter().enumerate() {
+        for (y, from) in rows.clone().enumerate() {
+            for (x, to) in columns.clone().enumerate() {
                 let at = pos2(left + x as f32 * column_w, top + y as f32 * ROW_H);
-                self.cell(ui, Rect::from_min_size(at, vec2(column_w, ROW_H)), (*from, *to), studio);
+                self.cell(ui, Rect::from_min_size(at, vec2(column_w, ROW_H)), (from, to), selected, studio);
             }
         }
         self.wheel(ui, Rect::from_min_max(rect.min, pos2(right, bottom)), count);
@@ -161,8 +160,7 @@ impl Xmod {
     }
 
     /// A double click on a synth's name renames it. `true` while it is typed.
-    fn rename(&self, ui: &mut Ui, row: Rect, axis: Axis, name: &str) -> bool {
-        let Axis::Synth(id) = axis else { return false };
+    fn rename(&self, ui: &mut Ui, row: Rect, id: InstanceId, name: &str) -> bool {
         let place = Rect::from_min_size(row.min + vec2(0.0, 5.0), vec2(NAMES_W - 12.0, ROW_H - 10.0));
         let label = ui.interact(place, ui.id().with(("xmod-name", id.0)), Sense::click());
         let key: Id = label.id.with("typed");
@@ -180,25 +178,21 @@ impl Xmod {
         entry::is_open(ui.ctx(), key)
     }
 
-    fn cell(&mut self, ui: &mut Ui, rect: Rect, (from, to): (Axis, Axis), studio: &Studio) {
+    fn cell(&mut self, ui: &mut Ui, rect: Rect, cell: Cell, selected: Cell, studio: &Studio) {
         let skin = Skin::current(ui.ctx());
-        let routes: Vec<&Route> = studio.in_cell(from, to).collect();
-        if (from, to) == (Axis::All, Axis::All) {
-            paint_tracked(ui.painter(), rect.center(), Align2::CENTER_CENTER, "—", Type::VALUE_SM, skin.ink_off());
-            return;
-        }
-        let id = ui.id().with(("xmod-cell", axis_key(from), axis_key(to)));
+        let (from, to) = cell;
+        let routes: Vec<&Route> = studio.in_cell(cell).collect();
+        let id = ui.id().with(("xmod-cell", from.0, to.0));
         let hit = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         if hit.clicked() {
-            (self.selected, self.open) = ((from, to), None);
+            self.selected = Some(cell);
         }
-        let is_selected = self.selected == (from, to);
+        let is_selected = selected == cell;
         let p = ui.painter();
         if is_selected || hit.hovered() {
             p.rect_filled(rect.shrink(1.0), CornerRadius::ZERO, if is_selected { skin.press() } else { skin.field() });
         }
         if let Some(first) = routes.first() {
-            let card = |axis| if let Axis::Synth(id) = axis { studio.card(id) } else { None };
             let is_silent = routes.iter().all(|r| r.muted) || self.panel.is_muted();
             let (ink, ink_2) = if is_silent { (skin.ink_off(), skin.ink_off()) } else { (skin.ink, skin.ink_2()) };
             let (x, width) = (rect.left() + PAD, rect.width() - 2.0 * PAD);
@@ -206,11 +200,11 @@ impl Xmod {
             let more_w = tracked_width(p, Type::SUBLABEL, &more);
             let at = pos2(rect.right() - PAD, rect.top() + 14.0);
             paint_tracked(p, at, Align2::RIGHT_CENTER, &more, Type::SUBLABEL, ink_2);
-            let source = words::source(first, card(from));
+            let source = words::source(first, studio.card(from));
             write(ui, pos2(x, at.y), Align2::LEFT_CENTER, &source, Type::SUBLABEL, width - more_w - 6.0, ink);
-            let mut dest = format!("→ {}", words::dest(first, card(to)));
+            let mut dest = format!("→ {}", words::dest(first, studio.card(to)));
             if tracked_width(p, Type::SUBLABEL, &dest) > width
-                && let Some(short) = words::short(first, card(to))
+                && let Some(short) = words::short(first, studio.card(to))
             {
                 dest = format!("→ {short}");
             }
@@ -242,14 +236,9 @@ fn level(studio: &Studio, route: &Route) -> f32 {
     part.fold(0.0, f32::max)
 }
 
-fn axis_key(axis: Axis) -> u128 {
-    if let Axis::Synth(id) = axis { id.0 } else { 0 }
-}
-
 /// Name, second line, and whether it is this synth.
-fn title(studio: &Studio, axis: Axis, all: &str) -> (String, String, bool) {
-    let Axis::Synth(id) = axis else { return ("ALL".into(), all.into(), false) };
-    let name = studio.name(axis).to_uppercase();
+fn title(studio: &Studio, id: InstanceId) -> (String, String, bool) {
+    let name = studio.name(id).to_uppercase();
     let synth = studio.card(id).map(|c| c.synth.to_uppercase()).unwrap_or_default();
     let is_me = id == studio.me;
     let below = match (is_me, name.starts_with(&synth)) {

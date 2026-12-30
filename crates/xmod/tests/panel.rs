@@ -41,62 +41,25 @@ fn everyone_sees_everyone() {
 }
 
 #[test]
-fn one_to_all_reaches_all_and_latecomers() {
+fn every_synth_can_modulate_every_other() {
     let (studio, mut slots) = studio(3);
     let mut song = 0.0;
-    slots[0].synth.control = half;
-    // A synth that has nothing to do with the route makes it.
-    let route = slots[2].panel.connect(slots[0].from("control"), To::All(DestRole::Shape), 0.5).unwrap();
-    assert_eq!(hear(&mut slots, &mut song), [0.0, 0.25, 0.25]);
-
     slots.push(Slot::new(&studio, FORMAT));
-    assert_eq!(hear(&mut slots, &mut song), [0.0, 0.25, 0.25, 0.25]);
-
-    slots[0].panel.set_amount(slots[1].panel.id(), route, -0.5);
-    assert_eq!(hear(&mut slots, &mut song), [0.0, -0.125, 0.25, 0.25]);
-
-    let mut changed = slots[3].panel.routes()[0].clone();
-    (changed.new_synths_join, changed.include_self) = (false, true);
-    slots[3].panel.put(changed).unwrap();
-    settle(&slots);
-    slots.push(Slot::new(&studio, FORMAT));
-    // The sender never had an amount of its own, so it is a newcomer as well.
-    assert_eq!(hear(&mut slots, &mut song), [0.0, -0.125, 0.25, 0.25, 0.0]);
-    slots[1].panel.set_amount(slots[0].panel.id(), route, 1.0);
-    assert_eq!(hear(&mut slots, &mut song)[0], 0.25);
-
-    slots[4].panel.remove(route);
-    assert_eq!(hear(&mut slots, &mut song), [0.0; 5]);
-    assert_eq!(slots[0].panel.routes(), []);
-}
-
-#[test]
-fn all_to_one_adds_up() {
-    let (_studio, mut slots) = studio(4);
-    for slot in &mut slots {
-        slot.synth.control = half;
+    // The last synth makes all of the routes, also those it has nothing to do with.
+    let editor = slots[3].panel.clone();
+    for (from, to) in (0..4).flat_map(|from| (0..4).map(move |to| (from, to))).filter(|(from, to)| from != to) {
+        slots[from].synth.control = half;
+        editor.connect(slots[from].port("control"), slots[to].port("control_in"), 0.25).unwrap();
     }
-    let to = slots[0].to("control_in");
-    slots[0].panel.connect(From::All(SourceRole::Lfo), to, 0.25).unwrap();
-    assert_eq!(hear(&mut slots, &mut 0.0), [0.375, 0.0, 0.0, 0.0]);
-    let all = slots[0].panel.connect(From::All(SourceRole::Lfo), To::All(DestRole::Shape), 1.0);
-    assert_eq!(all, Err(ConnectError::AllToAll));
-}
-
-#[test]
-fn spread_delays_one_synth_after_another() {
-    // At 120 beats per minute, a 50th of a beat takes 10 ms.
-    for spread in [Spread::Time(10.0), Spread::Beats(0.02)] {
-        let (_studio, mut slots) = studio(4);
-        let mut route = Route::new(slots[0].from("control"), To::All(DestRole::Shape), 1.0);
-        route.spread = spread;
-        slots[0].panel.put(route).unwrap();
-        let heard = hear(&mut slots, &mut 0.0);
-        for i in [1, 2] {
-            assert!((heard[i] - heard[i + 1] - slow(480)).abs() < 1e-6);
-        }
-        assert_eq!(slots[0].panel.clock(), Some((120.0, true)));
+    assert_eq!(hear(&mut slots, &mut song), [0.375; 4]);
+    assert_eq!(slots[0].panel.clock(), Some((120.0, true)));
+    let id = slots[0].panel.id();
+    let from_first: Vec<_> = editor.routes().into_iter().filter(|r| r.from.instance == id).collect();
+    assert_eq!(from_first.len(), 3);
+    for route in from_first {
+        slots[1].panel.remove(route.id);
     }
+    assert_eq!(hear(&mut slots, &mut song), [0.375, 0.25, 0.25, 0.25]);
 }
 
 #[test]
@@ -104,7 +67,7 @@ fn curves_and_mute_reach_the_sound() {
     let (_studio, mut slots) = studio(2);
     let mut song = 0.0;
     slots[0].synth.control = half;
-    let mut route = Route::new(slots[0].from("control"), slots[1].to("control_in"), 1.0);
+    let mut route = Route::new(slots[0].port("control"), slots[1].port("control_in"), 1.0);
     route.curve = Curve { shape: Shape::Squared, inverted: true };
     slots[0].panel.put(route.clone()).unwrap();
     assert_eq!(hear(&mut slots, &mut song)[1], -0.25);
@@ -126,7 +89,7 @@ fn changes_never_click() {
     let (_studio, mut slots) = studio(2);
     let mut song = 0.0;
     slots[0].synth.control = |_| 1.0;
-    let mut route = Route::new(slots[0].from("control"), slots[1].to("control_in"), 1.0);
+    let mut route = Route::new(slots[0].port("control"), slots[1].port("control_in"), 1.0);
     for (depth, muted) in [(1.0, false), (-1.0, false), (0.3, false), (0.3, true), (0.9, false)] {
         (route.depth, route.muted) = (depth, muted);
         slots[1].panel.put(route.clone()).unwrap();
@@ -144,10 +107,11 @@ fn changes_never_click() {
 fn a_project_comes_back_as_it_was() {
     let (first, mut slots) = studio(3);
     slots[0].synth.control = half;
-    let route = slots[1].panel.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
-    let to_all = slots[1].panel.connect(slots[0].from("control"), To::All(DestRole::Pitch), 12.0).unwrap();
+    let route = slots[1].panel.connect(slots[0].port("control"), slots[1].port("control_in"), 0.5).unwrap();
+    for (to, depth) in [(1, 12.0), (2, 3.0)] {
+        slots[1].panel.connect(slots[0].port("control"), slots[to].port("pitch"), depth).unwrap();
+    }
     slots[0].panel.rename(slots[1].panel.id(), "Bass\n");
-    slots[0].panel.set_amount(slots[2].panel.id(), to_all, 0.25);
     let before = hear(&mut slots, &mut 0.0);
     let pitches = |slots: &[Slot]| slots.iter().map(|s| s.synth.pitch).collect::<Vec<_>>();
     let pitch = pitches(&slots);
@@ -170,9 +134,9 @@ fn a_project_comes_back_as_it_was() {
 fn a_copied_track_is_a_synth_of_its_own() {
     let (studio, mut slots) = studio(2);
     slots[0].synth.control = half;
-    let to = slots[1].to("control_in");
-    slots[1].panel.connect(slots[0].from("control"), to.clone(), 0.5).unwrap();
-    slots[1].panel.connect(slots[1].from("audio"), slots[1].to("audio_in"), 0.1).unwrap();
+    let to = slots[1].port("control_in");
+    slots[1].panel.connect(slots[0].port("control"), to.clone(), 0.5).unwrap();
+    slots[1].panel.connect(slots[1].port("audio"), slots[1].port("audio_in"), 0.1).unwrap();
     settle(&slots);
     slots.push(Slot::restore(&studio, FORMAT, Some(&slots[1].panel.save())));
     assert_ne!(slots[1].panel.id(), slots[2].panel.id());
@@ -182,9 +146,9 @@ fn a_copied_track_is_a_synth_of_its_own() {
     assert_eq!(routes.len(), 4);
     let ids: std::collections::BTreeSet<_> = routes.iter().map(|r| r.id).collect();
     assert_eq!(ids.len(), 4);
-    let own = routes.iter().filter(|r| r.keeper() == Some(slots[2].panel.id()));
+    let own = routes.iter().filter(|r| r.to.instance == slots[2].panel.id());
     // The copy modulates itself, not the original.
-    assert!(own.filter(|r| r.to == slots[2].to("audio_in")).all(|r| r.from == slots[2].from("audio")));
+    assert!(own.filter(|r| r.to == slots[2].port("audio_in")).all(|r| r.from == slots[2].port("audio")));
 }
 
 #[test]
@@ -192,7 +156,7 @@ fn a_synth_that_was_closed_reconnects() {
     let (studio, mut slots) = studio(2);
     let mut song = 0.0;
     slots[0].synth.control = half;
-    slots[1].panel.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
+    slots[1].panel.connect(slots[0].port("control"), slots[1].port("control_in"), 0.5).unwrap();
     assert_eq!(hear(&mut slots, &mut song)[1], 0.25);
     let saved = slots.remove(0).panel.save();
     play(&mut slots, &mut song, 50);
@@ -212,7 +176,7 @@ fn nothing_is_published_that_nobody_wants() {
         let id = slot.panel.id();
         slot.panel.instances().iter().find(|c| c.id == id).unwrap().listens.len()
     };
-    let route = slots[1].panel.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
+    let route = slots[1].panel.connect(slots[0].port("control"), slots[1].port("control_in"), 0.5).unwrap();
     play(&mut slots, &mut song, 10);
     assert_eq!(listens(&slots[1]), 1);
     slots[1].panel.remove(route);
@@ -228,18 +192,17 @@ fn edits_from_others_are_not_trusted() {
     let mut slots: Vec<Slot> = (0..2).map(|_| Slot::new(&studio, FORMAT)).collect();
     slots[0].synth.control = half;
     let [a, b] = [slots[0].panel.id(), slots[1].panel.id()];
-    let mut route = Route::new(slots[0].from("control"), slots[1].to("control_in"), f32::NAN);
+    let mut route = Route::new(slots[0].port("control"), slots[1].port("control_in"), f32::NAN);
     slots[0].panel.put(route.clone()).unwrap();
     route.id = RouteId::random();
     route.depth = 1e30;
     slots[0].panel.put(route.clone()).unwrap();
-    slots[0].panel.set_amount(b, route.id, f32::INFINITY);
     slots[0].panel.rename(b, " \n\t ");
-    slots[0].panel.connect(slots[0].from("no such port"), slots[1].to("nor this"), 1.0).unwrap();
+    slots[0].panel.connect(slots[0].port("no such port"), slots[1].port("nor this"), 1.0).unwrap();
     assert_eq!(hear(&mut slots, &mut 0.0), [0.0, 0.5]);
     assert_eq!(slots[1].panel.name(), "PROBE 2");
-    let gone = To::Port { instance: InstanceId(1), port: "pitch".into() };
-    assert_eq!(slots[0].panel.connect(slots[0].from("control"), gone, 1.0), Err(ConnectError::NotRunning));
+    let gone = Address { instance: InstanceId(1), port: "pitch".into() };
+    assert_eq!(slots[0].panel.connect(slots[0].port("control"), gone, 1.0), Err(ConnectError::NotRunning));
     assert_ne!(a, b);
 }
 
@@ -247,7 +210,7 @@ fn edits_from_others_are_not_trusted() {
 fn a_synth_stores_only_so_many_routes() {
     let (_studio, slots) = studio(2);
     for _ in 0..MAX_ROUTES + 20 {
-        slots[0].panel.connect(slots[0].from("control"), slots[1].to("control_in"), 0.001).unwrap();
+        slots[0].panel.connect(slots[0].port("control"), slots[1].port("control_in"), 0.001).unwrap();
     }
     settle(&slots);
     assert_eq!(slots[0].panel.routes().len(), MAX_ROUTES);
@@ -258,7 +221,7 @@ fn automatic_mode_needs_no_ticks() {
     let studio = Studio::new(Loopback::default());
     let mut slots: Vec<Slot> = (0..2).map(|_| Slot::new(&studio, FORMAT)).collect();
     slots[0].synth.control = half;
-    slots[0].panel.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
+    slots[0].panel.connect(slots[0].port("control"), slots[1].port("control_in"), 0.5).unwrap();
     let started = std::time::Instant::now();
     let mut song = 0.0;
     while slots[1].out.last().is_none_or(|x| x[1] != 0.25) {
@@ -276,7 +239,7 @@ fn engines_and_panels_live_on_threads_of_their_own() {
     let studio = Studio::new(Loopback::default());
     let [mut a, mut b] = [Slot::new(&studio, FORMAT), Slot::new(&studio, FORMAT)];
     a.synth.control = half;
-    let (from, to, panel) = (a.from("control"), b.to("control_in"), a.panel.clone());
+    let (from, to, panel) = (a.port("control"), b.port("control_in"), a.panel.clone());
     let done = std::sync::atomic::AtomicBool::new(false);
     let running = || !done.load(std::sync::atomic::Ordering::Relaxed);
     let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
@@ -314,7 +277,7 @@ fn undo_takes_back_edits_at_any_synth() {
     let mut song = 0.0;
     slots[0].synth.control = half;
     let editor = slots[2].panel.clone();
-    let id = editor.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
+    let id = editor.connect(slots[0].port("control"), slots[1].port("control_in"), 0.5).unwrap();
     assert_eq!(hear(&mut slots, &mut song)[1], 0.25);
     // A slider is dragged: many changes, one step.
     let mut route = editor.routes()[0].clone();
@@ -330,13 +293,6 @@ fn undo_takes_back_edits_at_any_synth() {
         assert_eq!(hear(&mut slots, &mut song)[1], expected);
     }
     assert!(!editor.undo() && !editor.can_undo());
-
-    let all = editor.connect(slots[0].from("control"), To::All(DestRole::Shape), 0.5).unwrap();
-    settle(&slots);
-    editor.set_amount(slots[1].panel.id(), all, -1.0);
-    assert_eq!(hear(&mut slots, &mut song), [0.0, -0.25, 0.25]);
-    editor.undo();
-    assert_eq!(hear(&mut slots, &mut song), [0.0, 0.25, 0.25]);
 }
 
 #[test]
@@ -345,10 +301,10 @@ fn undo_brings_a_route_back_to_the_synth_it_came_from() {
     let mut song = 0.0;
     slots[0].synth.control = half;
     let editor = slots[0].panel.clone();
-    editor.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
+    editor.connect(slots[0].port("control"), slots[1].port("control_in"), 0.5).unwrap();
     settle(&slots);
     let mut route = editor.routes()[0].clone();
-    route.to = slots[2].to("control_in");
+    route.to = slots[2].port("control_in");
     editor.put(route).unwrap();
     assert_eq!(hear(&mut slots, &mut song), [0.0, 0.0, 0.25]);
     editor.undo();
@@ -357,42 +313,11 @@ fn undo_brings_a_route_back_to_the_synth_it_came_from() {
 }
 
 #[test]
-fn a_dragged_amount_is_one_step_to_undo() {
-    let (_studio, mut slots) = studio(2);
-    let mut song = 0.0;
-    slots[0].synth.control = half;
-    let editor = slots[0].panel.clone();
-    let route = editor.connect(slots[0].from("control"), To::All(DestRole::Shape), 0.5).unwrap();
-    settle(&slots);
-    for amount in [0.8, 0.4, 0.0] {
-        editor.set_amount(slots[1].panel.id(), route, amount);
-        settle(&slots);
-    }
-    assert_eq!(hear(&mut slots, &mut song)[1], 0.0);
-    editor.undo();
-    assert_eq!(hear(&mut slots, &mut song)[1], 0.25);
-}
-
-#[test]
-fn a_copy_keeps_its_amounts() {
-    let (studio, mut slots) = studio(2);
-    slots[0].synth.control = half;
-    let route = slots[0].panel.connect(slots[0].from("control"), To::All(DestRole::Shape), 0.5).unwrap();
-    settle(&slots);
-    slots[1].panel.set_amount(slots[1].panel.id(), route, -1.0);
-    settle(&slots);
-    slots.push(Slot::restore(&studio, FORMAT, Some(&slots[1].panel.save())));
-    assert_eq!(hear(&mut slots, &mut 0.0), [0.0, -0.25, -0.25]);
-}
-
-#[test]
 fn impossible_routes_are_refused_with_a_reason() {
     let (_studio, slots) = studio(1);
-    let panel = &slots[0].panel;
-    let refused = |to| panel.connect(From::All(SourceRole::Level), to, 1.0).unwrap_err().to_string();
-    assert_eq!(refused(To::All(DestRole::Cutoff)), "a route from ALL to ALL is not possible");
-    let gone = To::Port { instance: InstanceId::random(), port: "x".into() };
-    assert_eq!(refused(gone), "the synth that would keep this route is not running");
+    let gone = Address { instance: InstanceId::random(), port: "x".into() };
+    let refused = slots[0].panel.connect(slots[0].port("control"), gone, 1.0).unwrap_err().to_string();
+    assert_eq!(refused, "the synth that would keep this route is not running");
 }
 
 #[test]
@@ -408,7 +333,7 @@ fn an_engine_that_was_never_prepared_plays_without_routes() {
 fn everyone_sees_how_routes_are_doing() {
     let (_studio, mut slots) = studio(3);
     slots[0].synth.control = half;
-    let route = slots[0].panel.connect(slots[0].from("control"), slots[1].to("control_in"), 0.5).unwrap();
+    let route = slots[0].panel.connect(slots[0].port("control"), slots[1].port("control_in"), 0.5).unwrap();
     play(&mut slots, &mut 0.0, 20);
     settle(&slots);
     let seen = slots[2].panel.status();
@@ -447,8 +372,8 @@ mod many {
         fn source(source: Source) -> Share<SourceInfo> {
             let id: &'static str = format!("{source:?}").to_lowercase().leak();
             let (group, name, rate, scope, fold) = ("MANY", id, Rate::Control, Scope::Global, Fold::Sum);
-            let (glide_ms, bipolar, role) = (0.0, true, None);
-            Share::Shared(SourceInfo { id: PortId(id), group, name, rate, scope, fold, glide_ms, bipolar, role })
+            let (glide_ms, bipolar) = (0.0, true);
+            Share::Shared(SourceInfo { id: PortId(id), group, name, rate, scope, fold, glide_ms, bipolar })
         }
         fn dest(dest: Dest) -> Share<DestInfo> {
             match dest {}
@@ -466,8 +391,8 @@ fn a_synth_sends_64_sources_and_says_so() {
     let (_engine, many) = studio.join::<many::Many>(&INFO, None);
     let slot = Slot::new(&studio, FORMAT);
     for i in 0..69 {
-        let from = From::Port { instance: many.id(), port: format!("s{i:02}") };
-        slot.panel.connect(from, slot.to("control_in"), 0.1).unwrap();
+        let from = Address { instance: many.id(), port: format!("s{i:02}") };
+        slot.panel.connect(from, slot.port("control_in"), 0.1).unwrap();
     }
     for _ in 0..4 {
         many.tick();
@@ -484,7 +409,7 @@ fn samples_that_are_far_too_loud_stay_harmless() {
     // Finite, but the curve squares it, and two routes with opposite signs would make a NaN.
     slots[0].synth.control = |_| f32::MAX;
     for depth in [1.0, -1.0] {
-        let mut route = Route::new(slots[0].from("control"), slots[1].to("control_in"), depth);
+        let mut route = Route::new(slots[0].port("control"), slots[1].port("control_in"), depth);
         route.curve.shape = Shape::Squared;
         slots[1].panel.put(route).unwrap();
     }

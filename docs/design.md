@@ -5,12 +5,12 @@ Status: design complete, 2026-12-29, except one decision about Gizmo (section 15
 
 ## 1. Summary
 
-The goal: every running synth behaves like part of one studio. Any source can move any destination, on one synth
-or on **all of them at once**, and the synths can influence each other in loops.
+The goal: every running synth behaves like part of one studio. Any source of any synth can move any destination of any other,
+and the synths can influence each other in loops.
 
 - **Every synth gets the same new page, XMOD.** It shows the sources and destinations of every active synth and
   edits any connection, including one between two other synths (section 3).
-- **One source can drive everything.** A route to **ALL** reaches every synth running, and synths opened later join.
+- **A route goes from one source to one destination.** To move several synths with one source, make a route to each.
 - **A synth implements one trait, `Modulate`.** It lists its ports and renders a block with offsets supplied. It
   knows nothing about other plugins.
 - **Every synth shares everything,** from oscillators to envelopes, and every parameter can be a destination. The trait
@@ -29,7 +29,7 @@ reports extra latency to cancel it (section 6).
 
 | Stage | What works |
 |---|---|
-| Start | XMOD page; one-to-one and one-to-all routes at control rate; macros shared by the whole studio |
+| Start | XMOD page; routes between any two synths at control rate; macros that other synths can follow |
 | Next | Audio-rate routes between any two synths that have an audio-rate destination |
 | Later | Per-voice routes, aligned mode, scenes, host-bus transport, third-party plugins |
 
@@ -49,14 +49,9 @@ already has 13 pages, so its tab bar needs a second look.)
 **The grid** has a row for each synth as a source and a column for each as a destination. A cell shows the routes
 between that pair, with a live level. The diagonal is a synth modulating itself. More than six synths scroll.
 
-| | To one synth | To ALL |
-|---|---|---|
-| **From one synth** | An ordinary route | One source moves every synth |
-| **From ALL** | The sum of every other synth moves one | Not offered |
-
-**Below the grid** are the routes in the selected cell: source, destination, depth, spread, curve, invert, state, mute. A
-double click on a name in the grid renames that synth. A route to ALL also
-has one amount per synth, which may be negative or off.
+**Below the grid** are the routes in the selected cell: source, destination, depth, curve, invert, state, mute. **+ ROUTE**
+connects the first slow source to the first destination, so a synth lists first what people should get first. A double click
+on a name in the grid renames that synth.
 
 **It wears the synth's own theme.** The page takes every colour from the skin the synth installed
 (`zerosize_ui::Skin::current`) and defines none of its own, so it follows a skin change too. Other synths are told apart
@@ -66,26 +61,6 @@ by name, never by colour. Here is the same page in the Blueprint skin:
 
 **It is the same page everywhere.** An edit made in VXT appears in Heliosyn's page, and works for a route between
 Gizmo and Bluebox.
-
-### One to all
-
-"Cutoff" is a different port on every synth, so a route to ALL aims at a **role**. Each synth says which of its ports
-play it:
-
-| Role | Unit | Role | Unit |
-|---|---|---|---|
-| PITCH | Semitones | LEVEL | Gain |
-| CUTOFF | Octaves | PAN | Normalized |
-| RESONANCE | Normalized | AUDIO IN | Sample |
-| SHAPE (wave, formant, pulse width) | Normalized | | |
-
-- A synth without that role is skipped, and the page says so.
-- The source synth itself is left out by default. It can be included.
-- **NEW SYNTHS JOIN** (on by default) makes a synth opened later take part at 100 %.
-- **SPREAD** delays each synth a little more than the one before it, by time or by note value, so one LFO rolls
-  through the studio as a wave. It costs nothing: the ring buffers already hold the history.
-- Sources have roles too (AUDIO, LEVEL, GATE, VELOCITY, NOTE, LFO, ENV). **From ALL** sums one of them over every
-  other synth, for example everyone's level ducking the bass.
 
 ### Sources every synth has
 
@@ -103,9 +78,8 @@ by a synth that must exist for it to work:
 
 | Item | Saved in | If that synth is deleted |
 |---|---|---|
-| Route to one synth | The destination | The route goes with it |
-| Route to ALL | The source | The route goes with it |
-| A synth's own amount in a route to ALL | That synth | Only its amount goes |
+| Route | The destination | The route goes with it |
+| Name and macros | That synth | They go with it |
 
 **Editing another synth.** The page never writes into another plugin. It posts a request in its own shared segment;
 the synth that stores the route applies it on its background thread and publishes its new table. If two pages edit
@@ -167,9 +141,9 @@ pub trait Ports: Copy + Eq + 'static { const ALL: &'static [Self]; fn index(self
 pub enum Share<T> { Shared(T), NotShared { id: PortId, why: &'static str } }
 
 pub struct SourceInfo { pub id: PortId, pub group: &'static str, pub name: &'static str, pub rate: Rate, pub scope: Scope,
-                        pub fold: Fold, pub glide_ms: f32, pub bipolar: bool, pub role: Option<SourceRole> }
+                        pub fold: Fold, pub glide_ms: f32, pub bipolar: bool }
 pub struct DestInfo   { pub id: PortId, pub group: &'static str, pub name: &'static str, pub rate: Rate, pub scope: Scope,
-                        pub unit: Unit, pub max_depth: f32, pub role: Option<DestRole> } // several may share a role
+                        pub unit: Unit, pub max_depth: f32 }
 
 pub enum Rate  { Control, Audio }
 pub enum Scope { Global, Voice }
@@ -199,7 +173,7 @@ engine.prepare(Format { host_rate, engine_rate, host_buffer, engine_buffer });
 engine.render(&mut synth, Clock { song, playing, tempo }, &notes, macros, [left, right]);
 
 // Panel: stays with the plugin and its editor. Edits routes, draws the page, saves.
-panel.connect(From::Port { instance: vxt, port: "lfo1".into() }, To::All(DestRole::Cutoff), 1.5)?;
+panel.connect(Address { instance: vxt, port: "lfo1".into() }, Address { instance: gizmo, port: "cutoff".into() }, 1.5)?;
 let state = panel.save();
 ```
 
@@ -246,12 +220,10 @@ Why this shape:
 - **`None` when unrouted** lets each engine keep its current optimised path.
 - **`wanted`** means publishing costs nothing until somebody listens.
 - **Port ids are permanent**, like parameter ids. Projects store them.
-- **Roles are all a synth needs for one-to-all.** The SDK resolves them; the engine sees an ordinary offset.
 
 ### Values
 
-`heard = clamp(base + host_mod + Σ depth × amount × curve(source))`, where `amount` is 1 except on routes to ALL. Curves
-in v1: linear, squared, S, and each one inverted. Depth changes glide over 10 ms; a new or removed route fades over 5 ms.
+`heard = clamp(base + host_mod + Σ depth × curve(source))`. Curves in v1: linear, squared, S, and each one inverted. Depth changes glide over 10 ms; a new or removed route fades over 5 ms.
 
 Destinations use musical units: octaves for cutoff, semitones for pitch, a ratio for thru-zero FM. A
 route then means the same thing on every synth. Switches and lists are not destinations in v1. Non-finite
@@ -344,9 +316,9 @@ I searched crates.io with 13 queries (170 related crates) and looked closer at t
 - **A lane is an iceoryx2 "blackboard":** one writer, many readers, and slots that can be read in any order. 256 slots of
   128 frames make a ring of 32,768 frames (0.68 s at 48 kHz). Slot number = position / 128 mod 256, and each slot states its
   position, so a reader knows whether it has the right one. A listener that joins late gets the whole history at once.
-- **Control lanes** store one value per 32 frames, so theirs reach back 21 s, which is what SPREAD uses.
+- **Control lanes** store one value per 32 frames, so theirs reach back 21 s.
 - **Ports, routes, clock, name and edit requests** are further entries on a blackboard per instance.
-- **One to all costs the source nothing extra.** It writes one lane; every receiver reads the same one.
+- **More receivers cost the source nothing extra.** It writes one lane, and all of them read it.
 - **Lanes run at the host's sample rate.** The publisher band-limits; the receiver converts to its engine's rate. If two
   rates differ (two DAWs), audio routes are refused and control routes still work.
 - **Fixed limits per instance:** 64 lanes and 256 routes. Lanes are created when somebody listens, so an unused synth uses
@@ -414,15 +386,16 @@ plugins into helper processes with a separate sandbox each. Those synths would n
 - Each instance also leaves a small file whose format never changes: name, synth, version, and in its file name the id and
   layout version. Its lock is held while the synth runs, so a crash frees the id. With it, the page lists such a
   synth as **NEEDS UPDATE** instead of hiding it.
-- Additions keep the layout version. Readers skip port roles, units and fields they do not know. Breaking changes wait for a
+- Additions keep the layout version. Readers skip units, curves and fields they do not know. Breaking changes wait for a
   major release, and all seven synths are rebuilt for it.
 
 ## 8. Global parameters
 
-A global parameter is a **macro routed to ALL**. Each synth has four macros, and they are sources like any other:
+A global parameter is a **macro with a route to each synth that should follow it**. Each synth has four macros, and they are sources like any other:
 
-- Route `MACRO 1` to ALL, turn it, and every synth follows, each by its own amount.
-- Macros are host parameters of their synth, so one automation lane can move the whole studio. The synth shows them where it
+- Route `MACRO 1` to several synths and turn it: each follows by the depth of its own route. A synth opened later needs a
+  route of its own.
+- Macros are host parameters of their synth, so one automation lane can move several synths. The synth shows them where it
   shows its other parameters; the XMOD page does not have knobs for them yet.
 - Another source can drive a macro, so an LFO can play it.
 - A macro lives in its synth's saved state and disappears with that synth.
@@ -550,7 +523,7 @@ A trial package with this layout passes `claude plugin validate`. The skill itse
 | Hosts that render tracks ahead (REAPER, possibly others) | The route measures how late its data is and raises its own delay; the page shows it (section 6) |
 | VXT's hooks are addresses in Roland's OS 2.02 | Check the code there at start-up; if it differs, fall back to the five controllers ([synths.md](synths.md#vxt-pilot)) |
 | Envelopes and LFOs inside other original firmware are not located yet | Search for them as was done for VXT ([synths.md](synths.md#sources-still-to-find)) |
-| One-to-all makes feedback easy to create | Clamps, limiter, MUTE ALL ROUTES; LEVEL to ALL starts at a low depth |
+| Feedback between synths can get loud | Clamps, limiter, MUTE ALL ROUTES; a new route starts at a quarter of the range |
 | CPU: Bluebox runs at only about 1.7× real time, per its README | Offsets only where routed; no extra oversampling |
 | Mapped files on macOS may stall on disk writes | Watched in CI (section 7); the audio thread never waits for another process |
 | Upstream nih-plug is unmaintained | No dependency on it |

@@ -8,10 +8,7 @@
 pub mod firmware;
 
 use firmware::{ENV, KEY, LFO, Machine, PARAM_NAMES, PARAMS, PITCH, STATE, TICK, VOICE, VOICE_LEN, VOICES};
-use zerosize_xmod::{
-    DestInfo, DestRole, Fold, ModBlock, Modulate, PortId, Rate, Scope, Share, SourceInfo, SourceRole, Unit, Voice,
-    ports,
-};
+use zerosize_xmod::{DestInfo, Fold, ModBlock, Modulate, PortId, Rate, Scope, Share, SourceInfo, Unit, Voice, ports};
 
 ports! {
     /// What the synth sends.
@@ -83,20 +80,16 @@ impl Modulate for Instrument {
             fold: Fold::Sum,
             glide_ms: 0.0,
             bipolar: true,
-            role: None,
         };
         // The firmware moves its values once per tick. Smooth them over one tick.
         let glide_ms = 1000.0 * TICK as f32 / 48_000.0;
         let slow = SourceInfo { group: "CPU", rate: Rate::Control, fold: Fold::Newest, glide_ms, ..audio };
         match source {
             Source::Voices => Share::Shared(audio),
-            Source::Env => {
-                let role = Some(SourceRole::Env);
-                Share::Shared(SourceInfo { id: PortId("env"), name: "ENV", bipolar: false, role, ..slow })
-            }
+            Source::Env => Share::Shared(SourceInfo { id: PortId("env"), name: "ENV", bipolar: false, ..slow }),
             Source::Lfo => {
-                let (scope, role) = (Scope::Global, Some(SourceRole::Lfo));
-                Share::Shared(SourceInfo { id: PortId("lfo"), name: "LFO", scope, role, ..slow })
+                let scope = Scope::Global;
+                Share::Shared(SourceInfo { id: PortId("lfo"), name: "LFO", scope, ..slow })
             }
             Source::TickCounter => {
                 Share::NotShared { id: PortId("tick_counter"), why: "It only counts. The LFO is made from it." }
@@ -105,7 +98,7 @@ impl Modulate for Instrument {
     }
 
     fn dest(dest: Dest) -> Share<DestInfo> {
-        let param = |name, rate, role| DestInfo {
+        let param = |name, rate| DestInfo {
             id: PortId(PARAM_NAMES[dest as usize]),
             group: "PATCH",
             name,
@@ -113,15 +106,14 @@ impl Modulate for Instrument {
             scope: Scope::Global,
             unit: Unit::Normalized,
             max_depth: 1.0,
-            role,
         };
         Share::Shared(match dest {
-            Dest::Tune => param("TUNE", Rate::Control, None),
-            Dest::Wave => param("WAVE", Rate::Audio, Some(DestRole::Shape)),
-            Dest::Cutoff => param("CUTOFF", Rate::Audio, None),
-            Dest::LfoSpeed => param("LFO SPEED", Rate::Control, None),
-            Dest::Decay => param("DECAY", Rate::Control, None),
-            Dest::Volume => param("VOLUME", Rate::Audio, None),
+            Dest::Tune => param("TUNE", Rate::Control),
+            Dest::Wave => param("WAVE", Rate::Audio),
+            Dest::Cutoff => param("CUTOFF", Rate::Audio),
+            Dest::LfoSpeed => param("LFO SPEED", Rate::Control),
+            Dest::Decay => param("DECAY", Rate::Control),
+            Dest::Volume => param("VOLUME", Rate::Audio),
             Dest::Pitch => DestInfo {
                 id: PortId("pitch"),
                 group: "CHIP",
@@ -130,7 +122,6 @@ impl Modulate for Instrument {
                 scope: Scope::Global,
                 unit: Unit::Semitones,
                 max_depth: 60.0,
-                role: Some(DestRole::Pitch),
             },
         })
     }

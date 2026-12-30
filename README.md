@@ -1,7 +1,7 @@
 # zerosize-xmod
 
 A Rust SDK that makes Zerosize Audio synths play as one studio. Every synth gets an **XMOD** page that
-shows the sources and destinations of every synth running, and connects any of them: one to one, or one to all.
+shows the sources and destinations of every synth running, and connects any of them to any other.
 
 ![The XMOD page](docs/xmod.png)
 

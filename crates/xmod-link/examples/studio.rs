@@ -4,12 +4,13 @@
 //! did not receive from each of the others. The sandbox test in CI uses that.
 
 use std::{
+    collections::BTreeSet,
     process::ExitCode,
     time::{Duration, Instant},
 };
 
 use example_native::Native;
-use zerosize_xmod::{Clock, DestRole, Format, From, RouteState, SynthInfo, To};
+use zerosize_xmod::{Address, Clock, Format, RouteState, SynthInfo};
 
 const RATE: f64 = 48_000.0;
 const BLOCK: usize = 512;
@@ -28,8 +29,7 @@ fn main() -> ExitCode {
     engine.prepare(Format { host_rate: RATE, engine_rate: RATE, host_buffer: BLOCK, engine_buffer: BLOCK });
     let mut synth = Native::new(RATE as f32);
     synth.note_on(48);
-    let lfo = From::Port { instance: panel.id(), port: "lfo".into() };
-    panel.connect(lfo, To::All(DestRole::Cutoff), 2.0).expect("this synth is running");
+    let mut met = BTreeSet::from([panel.id()]);
 
     let (started, mut song, mut said) = (Instant::now(), 0.0, String::new());
     let (mut most, mut received) = (0, 0);
@@ -39,6 +39,12 @@ fn main() -> ExitCode {
             let clock = Clock { song, playing: true, tempo: 120.0 };
             engine.render(&mut synth, clock, &[], [0.0; 4], [&mut left, &mut right]);
             song += BLOCK as f64;
+        }
+        // This synth's LFO moves the cutoff of every synth that turns up.
+        for card in panel.instances().iter().filter(|c| met.insert(c.id)) {
+            let port = |instance, port: &str| Address { instance, port: port.into() };
+            // It may have closed in this moment.
+            panel.connect(port(panel.id(), "lfo"), port(card.id, "cutoff"), 2.0).ok();
         }
         let names: Vec<String> = panel.instances().iter().map(|c| c.name.clone()).collect();
         let status = panel.status();

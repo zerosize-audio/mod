@@ -45,7 +45,5 @@ pub use loopback::Loopback;
 pub use math::{Curve, Shape, soft_limit};
 pub use panel::{ConnectError, MAX_LANES, MAX_ROUTES, Panel, RouteStatus, Studio, SynthInfo};
 pub use plan::RouteState;
-pub use port::{
-    DestInfo, DestRole, Fold, Modulate, PortId, Ports, Rate, Scope, Share, SourceInfo, SourceRole, Unit, Voice,
-};
-pub use route::{Card, DestCard, Edit, From, InstanceId, Route, RouteId, SourceCard, Spread, To};
+pub use port::{DestInfo, Fold, Modulate, PortId, Ports, Rate, Scope, Share, SourceInfo, Unit, Voice};
+pub use route::{Address, Card, DestCard, Edit, InstanceId, Route, RouteId, SourceCard};

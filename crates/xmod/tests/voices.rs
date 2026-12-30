@@ -26,15 +26,15 @@ impl Modulate for Synth {
             Source::Osc => ("osc", Fold::Sum),
         };
         let (rate, scope, bipolar) = (Rate::Control, Scope::Voice, true);
-        let (group, name, role) = ("S", id, None);
-        Share::Shared(SourceInfo { id: PortId(id), group, name, rate, scope, fold, glide_ms: 0.0, bipolar, role })
+        let (group, name) = ("S", id);
+        Share::Shared(SourceInfo { id: PortId(id), group, name, rate, scope, fold, glide_ms: 0.0, bipolar })
     }
 
     fn dest(dest: Dest) -> Share<DestInfo> {
         let Dest::In = dest;
         let (group, name, rate, scope) = ("S", "IN", Rate::Audio, Scope::Global);
-        let (unit, max_depth, role) = (Unit::Normalized, 10.0, None);
-        Share::Shared(DestInfo { id: PortId("in"), group, name, rate, scope, unit, max_depth, role })
+        let (unit, max_depth) = (Unit::Normalized, 10.0);
+        Share::Shared(DestInfo { id: PortId("in"), group, name, rate, scope, unit, max_depth })
     }
 
     fn inventory(&self) -> Vec<String> {
@@ -73,8 +73,8 @@ impl Test {
         let [(mut a, one), (mut b, two)] = [studio.join(&info, None), studio.join(&info, None)];
         a.prepare(format);
         b.prepare(format);
-        let from = From::Port { instance: one.id(), port: source.into() };
-        two.connect(from, To::Port { instance: two.id(), port: "in".into() }, 1.0).unwrap();
+        let from = Address { instance: one.id(), port: source.into() };
+        two.connect(from, Address { instance: two.id(), port: "in".into() }, 1.0).unwrap();
         for _ in 0..4 {
             one.tick();
             two.tick();

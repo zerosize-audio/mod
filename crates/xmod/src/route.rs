@@ -1,13 +1,13 @@
 //! Instances and the routes between them. This is what a synth saves, and what synths tell each other.
 
-use std::{collections::BTreeMap, fmt, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{DeserializeOwned, Error as _},
 };
 
-use crate::{Curve, DestInfo, DestRole, Rate, SourceInfo, SourceRole, Unit};
+use crate::{Curve, DestInfo, Rate, SourceInfo, Unit};
 
 macro_rules! random_id {
     ($(#[$meta:meta])* $name:ident($int:ty)) => {
@@ -72,96 +72,46 @@ random_id! {
     RouteId(u64)
 }
 
-/// Where a route starts.
+/// One source or destination of one synth.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum From {
-    /// One source of one synth.
-    Port {
-        /// The synth.
-        instance: InstanceId,
-        /// The source's id.
-        port: String,
-    },
-    /// The sum of this source on every other synth.
-    All(SourceRole),
+pub struct Address {
+    /// The synth.
+    pub instance: InstanceId,
+    /// The port's id.
+    pub port: String,
 }
 
-/// Where a route ends.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum To {
-    /// One destination of one synth.
-    Port {
-        /// The synth.
-        instance: InstanceId,
-        /// The destination's id.
-        port: String,
-    },
-    /// Every synth that has this role.
-    All(DestRole),
-}
-
-/// One connection.
+/// One connection. The synth that receives stores it.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Route {
     /// Identifies the route in edits.
     pub id: RouteId,
     /// Where it starts.
-    pub from: From,
+    pub from: Address,
     /// Where it ends.
-    pub to: To,
+    pub to: Address,
     /// Offset in the destination's unit when the source is at 1.
     pub depth: f32,
     /// Shape of the source.
     pub curve: Curve,
     /// Silent, but not forgotten.
     pub muted: bool,
-    /// To ALL only: each synth hears the source this much later than the one before it.
-    pub spread: Spread,
-    /// To ALL only: the source's own synth takes part too.
-    pub include_self: bool,
-    /// To ALL only: synths that see the route for the first time take part. Switch it off once the route exists, and
-    /// those that are running stay while later ones are left out.
-    pub new_synths_join: bool,
 }
 
 impl Route {
     /// A plain route with a new id.
     #[must_use]
-    pub fn new(from: From, to: To, depth: f32) -> Self {
-        Self {
-            id: RouteId::random(),
-            from,
-            to,
-            depth,
-            curve: Curve::default(),
-            muted: false,
-            spread: Spread::default(),
-            include_self: false,
-            new_synths_join: true,
-        }
-    }
-
-    /// The synth that stores this route: the one it cannot work without. `None` for ALL to ALL, which is not offered.
-    #[must_use]
-    pub fn keeper(&self) -> Option<InstanceId> {
-        match (&self.from, &self.to) {
-            (_, To::Port { instance, .. }) | (From::Port { instance, .. }, To::All(_)) => Some(*instance),
-            (From::All(_), To::All(_)) => None,
-        }
+    pub fn new(from: Address, to: Address, depth: f32) -> Self {
+        Self { id: RouteId::random(), from, to, depth, curve: Curve::default(), muted: false }
     }
 
     /// Makes the route belong to a copy of the synth that kept it.
     pub(crate) fn moved(mut self, original: InstanceId, copy: InstanceId) -> Self {
         self.id = RouteId::random();
-        if let From::Port { instance, .. } = &mut self.from
-            && *instance == original
-        {
-            *instance = copy;
-        }
-        if let To::Port { instance, .. } = &mut self.to
-            && *instance == original
-        {
-            *instance = copy;
+        for end in [&mut self.from, &mut self.to] {
+            if end.instance == original {
+                end.instance = copy;
+            }
         }
         self
     }
@@ -169,48 +119,7 @@ impl Route {
     /// Edits come from other plugins: replace what is not a usable number.
     pub(crate) fn sanitized(mut self) -> Self {
         self.depth = crate::math::sane(self.depth);
-        self.spread = self.spread.sanitized();
         self
-    }
-}
-
-/// How much later each synth follows than the one before it.
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-pub enum Spread {
-    /// Milliseconds.
-    Time(f32),
-    /// Quarter notes, at the tempo of the synth that receives.
-    Beats(f32),
-}
-
-impl Default for Spread {
-    fn default() -> Self {
-        Self::Time(0.0)
-    }
-}
-
-impl Spread {
-    /// The delay of the synth with this number.
-    pub(crate) fn times(self, rank: usize) -> Self {
-        match self {
-            Self::Time(ms) => Self::Time(ms * rank as f32),
-            Self::Beats(beats) => Self::Beats(beats * rank as f32),
-        }
-    }
-
-    pub(crate) fn seconds(self, tempo: f64) -> f64 {
-        match self {
-            Self::Time(ms) => f64::from(ms) * 0.001,
-            Self::Beats(beats) => f64::from(beats) * 60.0 / tempo,
-        }
-    }
-
-    fn sanitized(self) -> Self {
-        let sane = |x| crate::math::sane(x).max(0.0);
-        match self {
-            Self::Time(ms) => Self::Time(sane(ms).min(10_000.0)),
-            Self::Beats(beats) => Self::Beats(sane(beats).min(16.0)),
-        }
     }
 }
 
@@ -221,8 +130,6 @@ pub enum Edit {
     Put(Route),
     /// Remove a route.
     Remove(RouteId),
-    /// Set this synth's own share in a route to ALL.
-    Amount(RouteId, f32),
     /// Rename the instance.
     Rename(String),
     /// Silence every route of the studio, or stop doing so.
@@ -238,8 +145,6 @@ pub struct SourceCard {
     pub name: String,
     pub rate: Rate,
     pub bipolar: bool,
-    #[serde(deserialize_with = "known")]
-    pub role: Option<SourceRole>,
 }
 
 /// A destination, as other synths see it.
@@ -252,20 +157,11 @@ pub struct DestCard {
     pub rate: Rate,
     pub unit: Unit,
     pub max_depth: f32,
-    #[serde(deserialize_with = "known")]
-    pub role: Option<DestRole>,
 }
 
 impl std::convert::From<&SourceInfo> for SourceCard {
     fn from(i: &SourceInfo) -> Self {
-        Self {
-            id: i.id.0.into(),
-            group: i.group.into(),
-            name: i.name.into(),
-            rate: i.rate,
-            bipolar: i.bipolar,
-            role: i.role,
-        }
+        Self { id: i.id.0.into(), group: i.group.into(), name: i.name.into(), rate: i.rate, bipolar: i.bipolar }
     }
 }
 
@@ -278,7 +174,6 @@ impl std::convert::From<&DestInfo> for DestCard {
             rate: i.rate,
             unit: i.unit,
             max_depth: i.max_depth,
-            role: i.role,
         }
     }
 }
@@ -303,8 +198,6 @@ pub struct Card {
     /// The routes it stores.
     #[serde(deserialize_with = "known_items")]
     pub routes: Vec<Route>,
-    /// Its own share in routes to ALL that others store.
-    pub amounts: BTreeMap<RouteId, f32>,
     /// The sources of others that it listens to.
     pub listens: Vec<(InstanceId, String)>,
     /// The sources it is sending, each with a number that is new whenever the lane is.
@@ -319,11 +212,6 @@ pub struct Card {
 fn known_items<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Vec<T>, D::Error> {
     let items = Vec::<serde_json::Value>::deserialize(deserializer)?;
     Ok(items.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect())
-}
-
-/// The same for one value.
-fn known<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
 /// A name that can be drawn: one short line, without characters that turn the text around it.
@@ -349,10 +237,9 @@ impl Card {
             dest.max_depth = crate::math::sane(dest.max_depth).clamp(1e-6, 1e6);
         }
         // Nobody can speak for somebody else.
-        self.routes.retain(|r| r.keeper() == Some(self.id));
+        self.routes.retain(|r| r.to.instance == self.id);
         self.routes.truncate(crate::MAX_ROUTES);
         self.routes = self.routes.into_iter().map(Route::sanitized).collect();
-        self.amounts.values_mut().for_each(|a| *a = crate::math::sane(*a));
         self
     }
 }
@@ -365,7 +252,6 @@ pub(crate) struct Saved {
     pub(crate) name: String,
     #[serde(deserialize_with = "known_items")]
     pub(crate) routes: Vec<Route>,
-    pub(crate) amounts: BTreeMap<RouteId, f32>,
 }
 
 impl Saved {
@@ -389,27 +275,11 @@ mod tests {
     }
 
     #[test]
-    fn a_route_is_kept_where_it_cannot_do_without() {
-        let (a, b) = (InstanceId(1), InstanceId(2));
-        let port = |instance| From::Port { instance, port: "lfo".into() };
-        let to = |instance| To::Port { instance, port: "pitch".into() };
-        assert_eq!(Route::new(port(a), to(b), 1.0).keeper(), Some(b));
-        assert_eq!(Route::new(port(a), To::All(DestRole::Pitch), 1.0).keeper(), Some(a));
-        assert_eq!(Route::new(From::All(SourceRole::Level), to(b), 1.0).keeper(), Some(b));
-        assert_eq!(Route::new(From::All(SourceRole::Level), To::All(DestRole::Pitch), 1.0).keeper(), None);
-    }
-
-    #[test]
     fn saved_state_round_trips_and_rejects_nonsense() {
         let id = InstanceId::random();
-        let route = Route::new(From::All(SourceRole::Lfo), To::Port { instance: id, port: "cutoff".into() }, 0.3);
-        let saved = Saved {
-            format: Saved::FORMAT,
-            id,
-            name: "VXT 1".into(),
-            amounts: [(route.id, 0.5)].into(),
-            routes: vec![route],
-        };
+        let end = |port: &str| Address { instance: id, port: port.into() };
+        let route = Route::new(end("lfo"), end("cutoff"), 0.3);
+        let saved = Saved { format: Saved::FORMAT, id, name: "VXT 1".into(), routes: vec![route] };
         let text = serde_json::to_string(&saved).unwrap();
         assert_eq!(Saved::parse(&text), Some(saved));
         assert_eq!(Saved::parse("{}"), None);
@@ -419,31 +289,29 @@ mod tests {
     /// Synths are updated one by one, so older ones have to live with newer ones.
     #[test]
     fn what_a_newer_version_added_is_skipped() {
-        let dest = |id: &str, unit: &str, role: &str| {
-            format!(
-                r#"{{"id":"{id}","group":"G","name":"N","rate":"Audio","unit":"{unit}","max_depth":1.0,"role":{role},"new":1}}"#
-            )
+        let dest = |id: &str, unit: &str| {
+            format!(r#"{{"id":"{id}","group":"G","name":"N","rate":"Audio","unit":"{unit}","max_depth":1.0,"new":1}}"#)
         };
         let id = InstanceId(7);
-        let route = Route::new(From::All(SourceRole::Lfo), To::Port { instance: id, port: "a".into() }, 0.3);
+        let end = |port: &str| Address { instance: id, port: port.into() };
+        let route = Route::new(end("s"), end("a"), 0.3);
         let good = serde_json::to_string(&route).unwrap();
         let odd = good.replace("Linear", "Wavy");
         assert_ne!(good, odd);
-        let dests =
-            [dest("a", "Octaves", r#""Cutoff""#), dest("b", "Furlongs", "null"), dest("c", "Gain", r#""Smell""#)];
-        let source = r#"{"id":"s","group":"G","name":"N","rate":"Control","bipolar":true,"role":"Weather"}"#;
+        let dests = [dest("a", "Octaves"), dest("b", "Furlongs"), dest("c", "Gain")];
+        let source = r#"{"id":"s","group":"G","name":"N","rate":"Control","bipolar":true,"new":1}"#;
         let text = format!(
             r#"{{"id":"{id}","name":"X","synth":"X","version":"9","sources":[{source}],"dests":[{}],"routes":[{odd},{good}],
-                "amounts":{{}},"listens":[],"lanes":[],"lanes_full":false,"mute_all":false,"mood":["fine"]}}"#,
+                "listens":[],"lanes":[],"lanes_full":false,"mute_all":false,"mood":["fine"]}}"#,
             dests.join(",")
         );
         let card: Card = serde_json::from_str(&text).unwrap();
-        assert_eq!(card.sources[0].role, None);
-        let kept: Vec<_> = card.dests.iter().map(|d| (&*d.id, d.role)).collect();
-        assert_eq!(kept, [("a", Some(DestRole::Cutoff)), ("c", None)]);
+        assert_eq!(card.sources.len(), 1);
+        let kept: Vec<_> = card.dests.iter().map(|d| &*d.id).collect();
+        assert_eq!(kept, ["a", "c"]);
         assert_eq!(card.routes, std::slice::from_ref(&route));
 
-        let saved = format!(r#"{{"format":1,"id":"{id}","name":"X","routes":[{odd},{good}],"amounts":{{}},"mood":1}}"#);
+        let saved = format!(r#"{{"format":1,"id":"{id}","name":"X","routes":[{odd},{good}],"mood":1}}"#);
         assert_eq!(Saved::parse(&saved).unwrap().routes, [route]);
     }
 }

@@ -14,8 +14,8 @@ use std::{
 };
 
 use crate::{
-    Card, Curve, DestCard, Edit, Engine, From, InstanceId, Modulate, Ports, Rate, Route, RouteId, SourceCard, Spread,
-    To, builtin,
+    Address, Card, Curve, DestCard, Edit, Engine, InstanceId, Modulate, Ports, Rate, Route, RouteId, SourceCard,
+    builtin,
     input::Line,
     link::{ClaimError, Link, LinkError, Outdated},
     loopback::Loopback,
@@ -28,8 +28,6 @@ use crate::{
 pub const MAX_LANES: usize = 64;
 /// Lanes that one instance can listen to, and routes that it can store.
 pub const MAX_ROUTES: usize = 256;
-/// Amounts that one instance remembers for routes to ALL that others store.
-const MAX_AMOUNTS: usize = 4096;
 /// Steps that UNDO goes back.
 const MAX_UNDO: usize = 100;
 /// Changes to the same thing that follow each other this closely are one step.
@@ -98,19 +96,15 @@ impl Studio {
             Ok(id) => (id, wanted.filter(|w| *w != id)),
             Err(problem) => return Self::offline(&problem.to_string()).join(info, text),
         };
-        let (mut routes, mut amounts, name) = saved.map_or_else(Default::default, |s| (s.routes, s.amounts, s.name));
+        let (mut routes, name) = saved.map_or_else(Default::default, |s| (s.routes, s.name));
         routes.truncate(MAX_ROUTES);
         for route in &mut routes {
-            let old = route.id;
             *route = route.clone().sanitized();
             if let Some(original) = copied_from {
                 *route = route.clone().moved(original, id);
-                if let Some(amount) = amounts.remove(&old) {
-                    amounts.insert(route.id, amount);
-                }
             }
         }
-        routes.retain(|r| r.keeper() == Some(id));
+        routes.retain(|r| r.to.instance == id);
         let named = !name.is_empty() && copied_from.is_none();
         let name = if named { name } else { free_name(&self.link.cards(), info.name) };
 
@@ -126,7 +120,6 @@ impl Studio {
             sources,
             dests,
             routes,
-            amounts,
             mute_all: false,
             card: None,
             inputs: HashMap::new(),
@@ -178,8 +171,6 @@ fn free_name(cards: &[Arc<Card>], synth: &str) -> String {
 /// Why two ports could not be connected.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ConnectError {
-    /// ALL to ALL is not offered.
-    AllToAll,
     /// The synth that would store the route is not running.
     NotRunning,
 }
@@ -187,7 +178,6 @@ pub enum ConnectError {
 impl fmt::Display for ConnectError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::AllToAll => "a route from ALL to ALL is not possible",
             Self::NotRunning => "the synth that would keep this route is not running",
         })
     }
@@ -231,7 +221,6 @@ struct Setting {
     curve: Curve,
     bipolar: bool,
     control: bool,
-    spread: Spread,
 }
 
 /// Where a handle is: in a plan that was sent, or already in the engine.
@@ -270,7 +259,6 @@ struct State {
     sources: Vec<Option<SourceCard>>,
     dests: Vec<Option<DestCard>>,
     routes: Vec<Route>,
-    amounts: BTreeMap<RouteId, f32>,
     mute_all: bool,
     card: Option<Arc<Card>>,
     inputs: HashMap<Wire, Wired>,
@@ -361,13 +349,7 @@ impl Panel {
     #[must_use]
     pub fn save(&self) -> String {
         let s = self.state();
-        let saved = Saved {
-            format: Saved::FORMAT,
-            id: self.id(),
-            name: s.name.clone(),
-            routes: s.routes.clone(),
-            amounts: s.amounts.clone(),
-        };
+        let saved = Saved { format: Saved::FORMAT, id: self.id(), name: s.name.clone(), routes: s.routes.clone() };
         serde_json::to_string(&saved).unwrap_or_default()
     }
 
@@ -390,7 +372,7 @@ impl Panel {
     /// # Errors
     ///
     /// If the route is not possible.
-    pub fn connect(&self, from: From, to: To, depth: f32) -> Result<RouteId, ConnectError> {
+    pub fn connect(&self, from: Address, to: Address, depth: f32) -> Result<RouteId, ConnectError> {
         let route = Route::new(from, to, depth);
         let id = route.id;
         self.put(route).map(|()| id)
@@ -402,13 +384,13 @@ impl Panel {
     ///
     /// If the route is not possible.
     pub fn put(&self, route: Route) -> Result<(), ConnectError> {
-        let keeper = route.keeper().ok_or(ConnectError::AllToAll)?;
+        let keeper = route.to.instance;
         let cards = self.inner().link.cards();
         if !cards.iter().any(|c| c.id == keeper) {
             return Err(ConnectError::NotRunning);
         }
         let old = cards.iter().flat_map(|c| &c.routes).find(|r| r.id == route.id).cloned();
-        let moved = old.as_ref().and_then(Route::keeper).filter(|old| *old != keeper);
+        let moved = old.as_ref().map(|r| r.to.instance).filter(|old| *old != keeper);
         if let (Some(old_keeper), Some(old)) = (moved, old.clone()) {
             self.remember(vec![(keeper, Edit::Remove(route.id)), (old_keeper, Edit::Put(old))], false);
             self.edit(old_keeper, Edit::Remove(route.id));
@@ -427,14 +409,6 @@ impl Panel {
                 self.edit(card.id, Edit::Remove(route));
             }
         }
-    }
-
-    /// Sets how much of a route to ALL reaches one synth. 1 is all of it, and it may be negative.
-    pub fn set_amount(&self, synth: InstanceId, route: RouteId, amount: f32) {
-        let cards = self.inner().link.cards();
-        let old = cards.iter().find(|c| c.id == synth).and_then(|c| c.amounts.get(&route));
-        self.remember(vec![(synth, Edit::Amount(route, old.copied().unwrap_or(0.0)))], true);
-        self.edit(synth, Edit::Amount(route, amount));
     }
 
     /// Renames an instance.
@@ -467,7 +441,6 @@ impl Panel {
     fn remember(&self, reverse: Vec<(InstanceId, Edit)>, gesture: bool) {
         let same = |a: &[(InstanceId, Edit)], b: &[(InstanceId, Edit)]| match (a, b) {
             ([(at, Edit::Put(a))], [(to, Edit::Put(b))]) => at == to && a.id == b.id,
-            ([(at, Edit::Amount(a, _))], [(to, Edit::Amount(b, _))]) => at == to && a == b,
             _ => false,
         };
         let mut state = self.state();
@@ -550,7 +523,7 @@ impl State {
     /// Edits come from other plugins. Nothing in them is trusted.
     fn apply(&mut self, id: InstanceId, edit: Edit) {
         match edit {
-            Edit::Put(route) if route.keeper() == Some(id) => {
+            Edit::Put(route) if route.to.instance == id => {
                 let route = route.sanitized();
                 if let Some(old) = self.routes.iter_mut().find(|r| r.id == route.id) {
                     *old = route;
@@ -559,10 +532,7 @@ impl State {
                 }
             }
             Edit::Remove(route) => self.routes.retain(|r| r.id != route),
-            Edit::Amount(route, amount) if amount.is_finite() && self.amounts.len() < MAX_AMOUNTS => {
-                self.amounts.insert(route, amount.clamp(-1.0, 1.0));
-            }
-            Edit::Put(_) | Edit::Amount(..) => {}
+            Edit::Put(_) => {}
             Edit::MuteAll(mute) => self.mute_all = mute,
             Edit::Rename(name) => {
                 let name = plain_name(&name);
@@ -598,7 +568,6 @@ impl State {
             sources: self.sources.iter().flatten().cloned().collect(),
             dests: self.dests.iter().flatten().cloned().collect(),
             routes: self.routes.clone(),
-            amounts: self.amounts.clone(),
             listens: Vec::new(),
             lanes: Vec::new(),
             lanes_full: false,
@@ -621,9 +590,8 @@ impl State {
         cards.push(Arc::new(own));
         cards.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
 
-        let desired = self.desired(inner, &cards);
+        let desired = self.desired(&cards);
         let changed = self.settle_inputs(inner, desired, &mut card);
-        card.amounts.clone_from(&self.amounts);
         let new_lanes = self.settle_outputs(inner, &cards, &mut card);
         self.send_plan(inner, changed, new_lanes);
 
@@ -640,72 +608,26 @@ impl State {
     }
 
     /// Every lane that should move a destination of this synth. The state is for those whose lane does not exist yet.
-    fn desired(&mut self, inner: &Inner, cards: &[Arc<Card>]) -> Vec<(Wire, Setting, RouteState)> {
-        let me = inner.id;
+    fn desired(&self, cards: &[Arc<Card>]) -> Vec<(Wire, Setting, RouteState)> {
         let silent = cards.iter().any(|c| c.mute_all);
-        let mut wires = Vec::new();
-        for (keeper, route) in cards.iter().flat_map(|c| c.routes.iter().take(MAX_ROUTES).map(move |r| (c.id, r))) {
-            let is_mine: Box<dyn Fn(&DestCard) -> bool> = match &route.to {
-                To::Port { instance, port } if *instance == me && keeper == me => Box::new(move |d| d.id == *port),
-                To::All(role) => Box::new(move |d| d.role == Some(*role)),
-                To::Port { .. } => continue,
+        let wire = |route: &Route| {
+            let dest = self.dests.iter().position(|d| d.as_ref().is_some_and(|d| d.id == route.to.port))?;
+            let max = self.dests[dest].as_ref()?.max_depth;
+            let synth = cards.iter().find(|c| c.id == route.from.instance)?;
+            let source = synth.sources.iter().find(|s| s.id == route.from.port)?;
+            let gain = if silent || route.muted { 0.0 } else { route.depth };
+            let setting = Setting {
+                gain: crate::math::sane(gain).clamp(-max, max),
+                curve: route.curve,
+                bipolar: source.bipolar,
+                control: source.rate == Rate::Control,
             };
-            let mut amount = 1.0;
-            let mut spread = Spread::default();
-            if let (From::Port { instance, .. }, To::All(role)) = (&route.from, &route.to) {
-                let takes_part = |c: &&Arc<Card>| {
-                    (c.id != *instance || route.include_self) && c.dests.iter().any(|d| d.role == Some(*role))
-                };
-                let Some(rank) = cards.iter().filter(takes_part).position(|c| c.id == me) else { continue };
-                spread = route.spread.times(rank);
-                amount = match self.amounts.get(&route.id) {
-                    Some(amount) => *amount,
-                    None if route.new_synths_join && self.amounts.len() < MAX_AMOUNTS => {
-                        *self.amounts.entry(route.id).or_insert(1.0)
-                    }
-                    None => 0.0,
-                };
-                amount = crate::math::sane(amount);
-            }
-            if amount == 0.0 {
-                continue;
-            }
-            let sources: Vec<(&Card, &SourceCard)> = match &route.from {
-                From::Port { instance, port } => {
-                    let card = cards.iter().filter(|c| c.id == *instance);
-                    card.filter_map(|c| Some((&**c, c.sources.iter().find(|s| s.id == *port)?))).collect()
-                }
-                From::All(role) => {
-                    let others = cards.iter().filter(|c| c.id != me);
-                    others.filter_map(|c| Some((&**c, c.sources.iter().find(|s| s.role == Some(*role))?))).collect()
-                }
-            };
-            let dests = self.dests.iter().enumerate().filter_map(|(i, d)| Some((i, d.as_ref()?)));
-            for (dest, info) in dests.filter(|(_, d)| is_mine(d)) {
-                for (synth, source) in &sources {
-                    let gain = if silent || route.muted { 0.0 } else { route.depth * amount };
-                    let setting = Setting {
-                        gain: crate::math::sane(gain).clamp(-info.max_depth, info.max_depth),
-                        curve: route.curve,
-                        bipolar: source.bipolar,
-                        control: source.rate == Rate::Control,
-                        spread,
-                    };
-                    let lane = synth.lanes.iter().find(|(port, _)| *port == source.id);
-                    let wire = Wire {
-                        route: route.id,
-                        source: synth.id,
-                        port: source.id.clone(),
-                        lane: lane.map(|l| l.1),
-                        dest,
-                    };
-                    let state = if synth.lanes_full { RouteState::NoLane } else { RouteState::Waiting };
-                    wires.push((wire, setting, state));
-                }
-            }
-        }
-        wires.truncate(MAX_ROUTES);
-        wires
+            let lane = synth.lanes.iter().find(|(port, _)| *port == source.id).map(|l| l.1);
+            let wire = Wire { route: route.id, source: synth.id, port: source.id.clone(), lane, dest };
+            let state = if synth.lanes_full { RouteState::NoLane } else { RouteState::Waiting };
+            Some((wire, setting, state))
+        };
+        self.routes.iter().filter_map(wire).collect()
     }
 
     /// Compares what is wired with what should be. Returns whether a new plan is needed.
@@ -825,19 +747,9 @@ impl State {
             if wired.place == Place::New {
                 wired.place = Place::Sent;
             }
-            let Setting { gain, curve, bipolar, control, spread } = wired.setting;
+            let Setting { gain, curve, bipolar, control } = wired.setting;
             let meter = Arc::clone(&wired.meter);
-            plan.inputs.push(Input {
-                key: wired.key,
-                dest: wire.dest,
-                gain,
-                curve,
-                bipolar,
-                control,
-                spread,
-                meter,
-                line,
-            });
+            plan.inputs.push(Input { key: wired.key, dest: wire.dest, gain, curve, bipolar, control, meter, line });
         }
         // The source has closed its lane in this very moment. Try again next time.
         for wire in lost {
