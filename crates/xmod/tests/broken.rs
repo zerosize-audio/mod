@@ -12,6 +12,9 @@ const TAP_CHANGES_SOUND: u8 = 4;
 const NOT_REPEATABLE: u8 = 5;
 const OUT_OF_RANGE: u8 = 6;
 const INFINITE: u8 = 7;
+const BREAKS_IN_A_LOOP: u8 = 8;
+const DIES_IN_A_LOOP: u8 = 9;
+const HOWLS: u8 = 10;
 
 ports! { enum Source { Osc, Hidden } }
 ports! { enum Dest { Level, Pitch } }
@@ -20,6 +23,8 @@ ports! { enum Dest { Level, Pitch } }
 struct Toy<const BUG: u8> {
     on: i32,
     phase: f32,
+    offset: f32,
+    broken: bool,
 }
 
 static MADE: AtomicU8 = AtomicU8::new(0);
@@ -76,6 +81,17 @@ impl<const BUG: u8> Modulate for Toy<BUG> {
             if BUG == TAP_CHANGES_SOUND && wanted {
                 left[i] *= 0.99;
             }
+            // These only fail once an offset swings, as it does in a loop.
+            self.broken |= offset * self.offset < 0.0;
+            self.offset = offset;
+            if self.broken {
+                match BUG {
+                    BREAKS_IN_A_LOOP => left[i] = f32::NAN,
+                    DIES_IN_A_LOOP => left[i] = 0.0,
+                    HOWLS => left[i] *= 1000.0,
+                    _ => {}
+                }
+            }
             right[i] = left[i];
         }
     }
@@ -84,7 +100,7 @@ impl<const BUG: u8> Modulate for Toy<BUG> {
 fn check<const BUG: u8>(ids: &str) -> Vec<String> {
     let new = || {
         let phase = if BUG == NOT_REPEATABLE { f32::from(MADE.fetch_add(1, Relaxed)) / 256.0 } else { 0.0 };
-        Toy::<BUG> { on: 0, phase }
+        Toy::<BUG> { on: 0, phase, offset: 0.0, broken: false }
     };
     let play = |toy: &mut Toy<BUG>, _, on| toy.on += if on { 1 } else { -1 };
     Conformance::new(new, play).ids(ids).length(4800, 64).check().err().map_or_else(Vec::new, |p| p.0)
@@ -110,6 +126,9 @@ fn every_bug_is_found() {
     finds(&check::<TAP_CHANGES_SOUND>(IDS), "listening to the sources changes the output");
     finds(&check::<NOT_REPEATABLE>(IDS), "does not render the same twice");
     finds(&check::<OUT_OF_RANGE>(IDS), "osc: goes from");
+    finds(&check::<BREAKS_IN_A_LOOP>(IDS), "makes the output infinite");
+    finds(&check::<DIES_IN_A_LOOP>(IDS), "after a feedback loop, the synth stays silent");
+    finds(&check::<HOWLS>(IDS), "grows without limit");
     assert!(check::<INFINITE>(IDS)[0].contains("makes the output infinite"));
 }
 

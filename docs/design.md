@@ -278,7 +278,16 @@ is only phase-shifted. Attacks and one-shot envelopes are audibly late, so there
 Worker synths could reach alignment without extra latency: their look-ahead leaves time to wait briefly
 for the source. That needs a spike, and must never happen inside a feedback loop.
 
-**Feedback** (A modulates B modulates A) is allowed. Every route has a delay, so it is always computable.
+**Feedback** is allowed: a synth to itself, A to B to A, and rings of any size. Every route has a delay and nobody waits, so a
+loop is an echo whose period is the sum of its delays, at least one host buffer for each route. Tested:
+
+- A click in rings of 1 to 4 synths comes back at the exact frame, for random orders and block sizes. Three synths in nine
+  loops at once, with a gain that reaches the limit, give the same output to the last bit in 10 random orders.
+- If one synth renders ahead on a worker, its delay rises once and then stays: lateness does not travel around the loop.
+- A loop with too much gain stays within the destination's `max_depth`. It ends when one of its routes is muted or removed,
+  or with MUTE ALL ROUTES.
+- Conformance puts **every synth** into loops from every source to every destination at full depth. Its output has to stay
+  finite and limited, and it has to play normally afterwards.
 
 **Transport stopped.** There is no shared song position, so the receiver locks to the source's stream as it finds it and
 holds that offset. When the song starts, it lines up by the song.
@@ -512,7 +521,8 @@ snapshot, then tracing the instruction that wrote the difference.
 - Hard rules it must repeat: never write modulation into registers or patches, never commit firmware or ROMs, follow the
   target repo's own agent instructions, and stop and ask when those forbid a hook (as Gizmo's do).
 
-A trial package with this layout passes `claude plugin validate`. The skill itself is not written yet.
+The draft is written, except `firmware.md`, the CI template and the evals. Its examples and `seat.rs` are compiled and tested
+with the SDK.
 
 ## 14. Risks
 

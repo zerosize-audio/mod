@@ -13,7 +13,7 @@
 
 use std::{collections::BTreeSet, fmt};
 
-use crate::{Modulate, PortId, Ports, Rate, Share, block::Buffers, builtin};
+use crate::{Modulate, PortId, Ports, Rate, Share, block::Buffers, builtin, math::sane_sample};
 
 /// What is wrong with a synth. One line for each problem.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -252,7 +252,58 @@ impl<M: Modulate> Conformance<M> {
                 problems.push(format!("{}: is declared as a destination, but moving it changes nothing", info.id.0));
             }
         }
+        // Everything that is wrong with one ring is usually wrong with the others too.
+        problems.extend((0..=M::Source::ALL.len()).find_map(|shift| self.feedback(shift).err()));
         problems
+    }
+
+    /// The synth in feedback loops, as when it modulates itself or modulates a neighbour that modulates it: every
+    /// destination follows a source at full depth, one block late. `shift` says which source; the last one is the output.
+    /// The routes end after half of the time, and then the synth has to play as if nothing had been.
+    fn feedback(&self, shift: usize) -> Result<(), String> {
+        /// What other synths would not hear any more either.
+        const LOUDEST: f32 = 64.0;
+        let mut synth = (self.new)();
+        let mut buffers = self.buffers();
+        buffers.wanted.fill(true);
+        let sources = M::Source::ALL.len() + 1;
+        let (mut left, mut right) = (vec![0.0; self.block], vec![0.0; self.block]);
+        let blocks = self.frames.div_ceil(self.block).max(8);
+        let mut alive = false;
+        for block in 0..blocks {
+            let looping = block < blocks / 2;
+            if block == 0 || block == blocks * 3 / 4 {
+                (self.play)(&mut synth, 48, true);
+                buffers.note_on(48, 0);
+            } else if block == blocks / 2 {
+                (self.play)(&mut synth, 48, false);
+            }
+            for (i, dest) in M::Dest::ALL.iter().enumerate() {
+                let Some(info) = M::dest(*dest).shared() else { continue };
+                buffers.routed[i] = looping;
+                let from = buffers.taps.get((i + shift) % sources).unwrap_or(&left);
+                let depth = if (i + shift).is_multiple_of(2) { info.max_depth } else { -info.max_depth };
+                for (y, x) in buffers.dests[i].iter_mut().zip(from) {
+                    *y = (sane_sample(*x) * depth).clamp(-info.max_depth, info.max_depth);
+                }
+            }
+            left.fill(0.0);
+            right.fill(0.0);
+            buffers.render(&mut synth, [&mut left, &mut right]);
+            let output = || left.iter().chain(&right);
+            let ring = || {
+                let name = M::Source::ALL.get(shift % sources).and_then(|s| M::source(*s).shared());
+                name.map_or("the output", |info| info.id.0)
+            };
+            if output().any(|x| !x.is_finite()) {
+                return Err(format!("a feedback loop that starts at {} makes the output infinite", ring()));
+            }
+            if output().any(|x| x.abs() > LOUDEST) {
+                return Err(format!("a feedback loop that starts at {} grows without limit", ring()));
+            }
+            alive |= block >= blocks * 3 / 4 && output().any(|x| *x != 0.0);
+        }
+        if alive { Ok(()) } else { Err("after a feedback loop, the synth stays silent".to_owned()) }
     }
 }
 
