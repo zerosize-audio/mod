@@ -545,9 +545,9 @@ Settled here so that work can start. Say so if you want any of them otherwise.
 | Question | Decision | Why |
 |---|---|---|
 | Do routes live in the project or in patches? | The project | A patch cannot name instances in another project |
-| FSVR fork or upstream? | A zerosize-audio fork, with the change offered upstream | eight-rs does not have to wait for someone else |
+| FSVR fork or upstream? | Neither for now: eight-rs carries a patch that its build applies | eight-rs does not have to wait for someone else, and the submodule stays as it is |
 | How do voices become one signal? | Newest or Sum, chosen per source | Firmware voice numbers mean nothing to other synths |
-| Which synths go first? | Heliosyn proves the SDK; VXT is the first release | Heliosyn needs the least work, VXT has the most users |
+| Which synths go first? | Heliosyn proves the SDK, then VXT. All synths are released together | Heliosyn needs the least work, VXT has the most users |
 | Own shared-memory code or a crate? | iceoryx2, with file-backed parts | Maintained, tested, and works inside a sandbox |
 | Is third-party use in scope? | The trait, link and skill allow it; support starts after the seven synths | The layout must be stable first |
 

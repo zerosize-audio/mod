@@ -8,8 +8,10 @@ Neither is finished until the skill, used alone, has put the SDK into a synth it
 ## Order
 
 ```
-0 Link test (done) ─► 1 Core ─► 2 Link + page ─► 3 Heliosyn + skill draft ─► 4 VXT ─► 5 First release ─► 6 Roll-out by skill ─► 7 Depth
+0 Link test (done) ─► 1 Core ─► 2 Link + page ─► 3 Heliosyn + skill draft ─► 4 VXT ─► 5 Roll-out by skill ─► 6 Joint release ─► 7 Depth
 ```
+
+**All synths are released together, with XMOD.** Until then it may be on a synth's `main`, but nothing is released.
 
 **There is no host test matrix.** Operating systems are tested in CI. In a host, each synth checks at run time what works and
 shows it, so an untested host degrades visibly instead of failing silently.
@@ -72,16 +74,7 @@ In 4.3 another OS has no hooks into its voices; the output and Ext In still work
 | 4.7 | Skill: `firmware.md` and `troubleshooting.md` from this work | Its examples compile; every problem met in step 4 is listed with its fix |
 | 4.8 | **Skill test B:** the fake-firmware example; the agent must find hidden sources itself | Conformance passes in 3 of 3 runs |
 
-## Step 5. First release
-
-| # | Task | Done when |
-|---|---|---|
-| 5.1 | VXT and Heliosyn together, in a small test host in CI that plays a song and varies order and block size | A Heliosyn LFO moves VXT; VXT modulates Heliosyn's filter at audio rate; the delay is constant |
-| 5.2 | A manual check in whichever hosts you use | Connected, and saving a project keeps routes edited from another synth's page |
-| 5.3 | Freeze layout version 1 | Written down, with a test that fails if it changes |
-| 5.4 | Release crates and skill as 1.0 with one version number, then the two synths | Tagged; both synths depend on the tag |
-
-## Step 6. Roll-out by skill
+## Step 5. Roll-out by skill
 
 **The skill does these integrations.** A fresh agent gets the skill and the synth's repo, nothing else. Where it gets stuck,
 the skill is corrected first, then the synth.
@@ -91,12 +84,21 @@ the skill is corrected first, then the synth.
 | 1 | digicore | Audio-thread engine, odd rate, no envelopes or LFOs | Small audio-rate inputs |
 | 2 | K5000RS | Partly firmware, per-block registers | Find the envelopes in the FR30 firmware |
 | 3 | Bluebox | Tight CPU, analog volts | Find LFOs and envelopes in DSP memory; measure volt scales |
-| 4 | eight-rs | A C++ engine behind an interface | FSVR fork: finish the prototype, add taps, report latency |
-| Any time after your decision | Gizmo | A repo whose own rules forbid the obvious hook | Find LFOs and envelopes in firmware memory |
+| Started | eight-rs | A C++ engine behind an interface, and 800 ports | A patch for FSVR, applied by the build |
+| Started | Gizmo | A repo whose own rules forbid the obvious hook | Find LFOs and envelopes in firmware memory |
 
 **Each is done when** conformance passes, unrouted output is bit-identical, and the synth's page in synths.md matches the code.
 
 **The skill is done when** digicore or a later synth was integrated by the skill with no help beyond product decisions.
+
+## Step 6. Joint release
+
+| # | Task | Done when |
+|---|---|---|
+| 6.1 | Two synths together, in a small test host in CI that plays a song and varies order and block size | A Heliosyn LFO moves VXT; VXT modulates Heliosyn's filter at audio rate; the delay is constant |
+| 6.2 | A manual check in whichever hosts you use | Connected, and saving a project keeps routes edited from another synth's page |
+| 6.3 | Freeze layout version 1 | Written down, with a test that fails if it changes |
+| 6.4 | Release crates and skill as 1.0 with one version number, then all synths | Tagged; every synth depend on the tag |
 
 ## Step 7. Depth
 
@@ -109,17 +111,16 @@ a plugin that does not use `zerosize-ui`.
 |---|---|---|
 | `mod` | Crates, skill, examples, docs | Steps 1, 2 and 3.3 onwards |
 | `ui` | Modulation ring on `Knob`. The page needed no change to the kit | Step 3 |
-| Each synth's repo | Its `Modulate`, hooks, XMOD tab | Steps 3, 4 and 6; one branch per synth |
-| FSVR fork | Offset inputs and taps | Step 6 |
+| Each synth's repo | Its `Modulate`, hooks, XMOD tab | Steps 3, 4 and 5; one branch per synth |
+| `eight-rs` | A patch for FSVR: inputs, moved parameters and taps | Step 5 |
 
 ## Needed from you
 
 | What | For | When |
 |---|---|---|
-| Ten minutes in the hosts you already have | Step 5.2 | Before the first release |
-| Write access to the synth repos, one at a time | Steps 3, 4 and 6 | Step 3 |
+| Ten minutes in the hosts you already have | Step 6.2 | Before the release |
+| Write access to the synth repos, one at a time | Steps 3, 4 and 5 | Step 3 |
 | Roland's OS 2.02 available to the tests, outside the repo | Step 4 | Step 4 |
-| A yes or no to Gizmo's exception | Gizmo | Before Gizmo |
 
 ## What could change the plan
 
@@ -128,4 +129,4 @@ a plugin that does not use `zerosize-ui`.
 - **iceoryx2 breaks something we need.** The version is pinned, and only the link crate uses it.
 - **VXT's cutoff has no fast hook:** VXT ships with cutoff at 50 to 90 updates a second, and the page shows that rate.
 - **The skill fails a test twice for the same reason:** the SDK's API is probably at fault. Change it before layout 1 is frozen
-  in step 5.
+  in step 6.

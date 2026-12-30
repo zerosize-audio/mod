@@ -8,7 +8,10 @@ use egui::{Color32, Event, Key, Modifiers, Pos2, vec2};
 use support::{Rack, SIZE, Screen};
 use zerosize_ui::Skin;
 use zerosize_xmod::link::{ClaimError, LaneReader, LaneWriter, Link, LinkError, Outdated};
-use zerosize_xmod::{Card, Edit, InstanceId, Loopback, Rate, Route, RouteStatus, Studio};
+use zerosize_xmod::{
+    Card, DestInfo, Edit, InstanceId, Loopback, ModBlock, Modulate, Panel, PortId, Ports, Rate, Route, RouteStatus,
+    Scope, Share, SourceInfo, Studio, SynthInfo, Unit,
+};
 
 fn key(key: Key) -> Event {
     Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
@@ -294,4 +297,94 @@ fn everything_stays_in_its_place_for_one_to_ten_synths() {
             assert!(screen.has("3 ROUTES") || !(2..=6).contains(&count), "{count}");
         }
     }
+}
+
+/// A synth with 800 destinations in 20 groups.
+struct Big;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Many(usize);
+
+impl Ports for Many {
+    const ALL: &'static [Self] = &{
+        let mut all = [Self(0); 800];
+        let mut i = 0;
+        while i < all.len() {
+            all[i] = Self(i);
+            i += 1;
+        }
+        all
+    };
+
+    fn index(self) -> usize {
+        self.0
+    }
+}
+
+impl Modulate for Big {
+    type Source = support::Source;
+    type Dest = Many;
+
+    fn source(source: Self::Source) -> Share<SourceInfo> {
+        support::Demo::<true>::source(source)
+    }
+
+    fn dest(Many(i): Many) -> Share<DestInfo> {
+        Share::Shared(DestInfo {
+            id: PortId(format!("part{}.p{}", i / 40, i % 40).leak()),
+            group: format!("Part {}", i / 40).leak(),
+            name: format!("P{}", i % 40).leak(),
+            rate: Rate::Control,
+            scope: Scope::Global,
+            unit: Unit::Normalized,
+            max_depth: 1.0,
+        })
+    }
+
+    fn inventory(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn render(&mut self, _: &mut ModBlock<'_, Self>, _: [&mut [f32]; 2]) {}
+}
+
+#[test]
+fn a_synth_with_too_many_ports_for_one_list_shows_a_group_at_a_time() {
+    let (_engine, panel) = Studio::loopback().join::<Big>(&SynthInfo { name: "BIG", version: "1.0" }, None);
+    let mut screen = Screen::new(&panel, Skin::STUDIO, 1.0);
+    let to = |panel: &Panel| {
+        panel.tick();
+        panel.routes()[0].to.port.clone()
+    };
+    screen.click(screen.find("+ ROUTE", 0));
+    screen.frame(vec![]);
+    assert_eq!(to(&panel), "part0.p0");
+
+    // It opens where the route is now.
+    screen.click(screen.find("PART 0 P0", 0));
+    screen.frame(vec![]);
+    screen.click(screen.find("PART 0 P7", 0));
+    screen.frame(vec![]);
+    assert_eq!(to(&panel), "part0.p7");
+    assert!(!screen.has("ALL GROUPS"), "it closes");
+
+    // Another group, two clicks away.
+    screen.click(screen.find("PART 0 P7", 0));
+    screen.frame(vec![]);
+    screen.click(screen.find("← ALL GROUPS", 0));
+    screen.frame(vec![]);
+    screen.click(screen.find("PART 19", 0));
+    screen.frame(vec![]);
+    assert_eq!(to(&panel), "part0.p7", "a group is not a port");
+    screen.click(screen.find("PART 19 P39", 0));
+    screen.frame(vec![]);
+    assert_eq!(to(&panel), "part19.p39");
+
+    // The next time it opens there, and a click beside it closes it.
+    screen.click(screen.find("PART 19 P39", 0));
+    screen.frame(vec![]);
+    assert!(screen.has("PART 19 P0") && !screen.has("PART 0 P0"));
+    screen.click(egui::pos2(5.0, 5.0));
+    screen.frame(vec![]);
+    assert!(!screen.has("ALL GROUPS"));
 }

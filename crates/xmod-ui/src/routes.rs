@@ -89,15 +89,15 @@ impl Xmod {
         let mut part = || parts.next().unwrap_or(row);
 
         let sources = from.map_or(&[][..], |c| &c.sources).iter();
-        let sources: Vec<_> = sources.map(|s| (s.id.clone(), words::port(&s.group, &s.name))).collect();
+        let sources: Vec<_> = sources.map(|s| Port { id: &s.id, group: &s.group, name: &s.name }).collect();
         let shown = words::source(route, from);
-        if let Some(port) = choose(ui, part(), id.with("from"), &sources, &route.from.port, &shown) {
+        if let Some(port) = choose_port(ui, part(), id.with("from"), &sources, &route.from.port, &shown) {
             new.from.port = port;
         }
         let dests = to.map_or(&[][..], |c| &c.dests).iter();
-        let dests: Vec<_> = dests.map(|d| (d.id.clone(), words::port(&d.group, &d.name))).collect();
+        let dests: Vec<_> = dests.map(|d| Port { id: &d.id, group: &d.group, name: &d.name }).collect();
         let shown = words::dest(route, to);
-        if let Some(port) = choose(ui, part(), id.with("to"), &dests, &route.to.port, &shown) {
+        if let Some(port) = choose_port(ui, part(), id.with("to"), &dests, &route.to.port, &shown) {
             // The same share of the new range: 12 semitones are not 12 octaves.
             let share = route.depth / range(studio, &route.to).0;
             new.to.port = port;
@@ -160,6 +160,75 @@ fn new_route(studio: &Studio, (from, to): Cell) -> Option<Route> {
     Some(Route::new(address(from, &source.id), address(to, &dest.id), 0.25 * dest.max_depth))
 }
 
+/// A source or destination in a list.
+struct Port<'a> {
+    id: &'a str,
+    group: &'a str,
+    name: &'a str,
+}
+
+/// More ports than this do not fit into one list.
+const MAX_LIST: usize = 120;
+
+/// A port that opens a list of all others. If there are too many for one list, there is one for each group, and a list
+/// of the groups.
+fn choose_port(
+    ui: &mut Ui,
+    rect: Rect,
+    id: egui::Id,
+    ports: &[Port<'_>],
+    current: &str,
+    shown: &str,
+) -> Option<String> {
+    let text = |port: &Port<'_>| words::port(port.group, port.name);
+    if ports.len() <= MAX_LIST {
+        let items: Vec<_> = ports.iter().map(|p| (p.id.to_owned(), text(p))).collect();
+        return choose(ui, rect, id, &items, &current.to_owned(), shown);
+    }
+    // The group whose ports are shown. The list begins where the route is now.
+    let slot = id.with("group");
+    if !field(ui, rect, id, shown) {
+        ui.data_mut(|d| d.remove::<Option<String>>(slot));
+        return None;
+    }
+    let now = ports.iter().find(|p| p.id == current).map(|p| p.group.to_owned());
+    let group = ui.data(|d| d.get_temp::<Option<String>>(slot)).unwrap_or_else(|| now.clone());
+    let mut next = group.clone();
+    let mut picked = None;
+    let close = if let Some(group) = &group {
+        let ports: Vec<_> = ports.iter().filter(|p| p.group == group).collect();
+        let texts: Vec<String> =
+            std::iter::once("← ALL GROUPS".to_owned()).chain(ports.iter().map(|p| text(p))).collect();
+        let at = ports.iter().position(|p| p.id == current).map(|i| i + 1);
+        let list = PopupList::new(id.with(group), &texts).current(at).show(ui, rect);
+        match list.picked {
+            Some(0) => next = None,
+            Some(i) => picked = Some(ports[i - 1].id.to_owned()),
+            None => {}
+        }
+        list.close && list.picked != Some(0)
+    } else {
+        let mut groups: Vec<&str> = Vec::new();
+        for port in ports {
+            if !groups.contains(&port.group) {
+                groups.push(port.group);
+            }
+        }
+        let texts: Vec<String> = groups.iter().map(|g| g.to_uppercase()).collect();
+        let at = groups.iter().position(|g| Some(*g) == now.as_deref());
+        let list = PopupList::new(id.with("groups"), &texts).current(at).show(ui, rect);
+        if let Some(i) = list.picked {
+            next = Some(groups[i].to_owned());
+        }
+        list.close && list.picked.is_none()
+    };
+    ui.data_mut(|d| d.insert_temp(slot, next));
+    if close {
+        PopupList::set_open(ui.ctx(), id, false);
+    }
+    picked
+}
+
 /// A value that opens a list of all others.
 fn choose<T: Clone + PartialEq>(
     ui: &mut Ui,
@@ -169,6 +238,21 @@ fn choose<T: Clone + PartialEq>(
     current: &T,
     shown: &str,
 ) -> Option<T> {
+    if !field(ui, rect, id, shown) {
+        return None;
+    }
+    let texts: Vec<&str> = items.iter().map(|(_, text)| text.as_str()).collect();
+    let current = items.iter().position(|(value, _)| value == current);
+    let rows = if items.len() > 80 { 30 } else { PopupList::ROWS };
+    let list = PopupList::new(id, &texts).current(current).rows(rows).show(ui, rect);
+    if list.close {
+        PopupList::set_open(ui.ctx(), id, false);
+    }
+    list.picked.map(|i| items[i].0.clone())
+}
+
+/// Draws a value that a click opens or closes the list of. Returns whether that is open.
+fn field(ui: &mut Ui, rect: Rect, id: egui::Id, shown: &str) -> bool {
     let skin = Skin::current(ui.ctx());
     let field = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let is_open = PopupList::is_open(ui.ctx(), id);
@@ -188,15 +272,5 @@ fn choose<T: Clone + PartialEq>(
         skin.ink,
     );
     Icon::Down.paint_sized(ui.painter(), rect.right_center() - vec2(13.0, 0.0), skin.ink_2(), 7.0);
-    if !is_open {
-        return None;
-    }
-    let texts: Vec<&str> = items.iter().map(|(_, text)| text.as_str()).collect();
-    let current = items.iter().position(|(value, _)| value == current);
-    let rows = if items.len() > 80 { 30 } else { PopupList::ROWS };
-    let list = PopupList::new(id, &texts).current(current).rows(rows).show(ui, rect);
-    if list.close {
-        PopupList::set_open(ui.ctx(), id, false);
-    }
-    list.picked.map(|i| items[i].0.clone())
+    is_open
 }

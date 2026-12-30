@@ -90,8 +90,11 @@ matters, also in feedback loops. Then test what it cannot know: that one instanc
 each other stay within limits and go on playing once their routes are muted, that a project comes back with its routes, and
 that the plugin's own render thread uses the engine.
 
-`exempt` is for a port that the **test patch** cannot reach, and needs a test of its own elsewhere. It is not for a port
-that does not work.
+One patch cannot always use every port: there is one effect in a slot, and an oscillator has one mode. Add more patches with
+`also`; a port has to work in one of them. `exempt` is for a port that no **test patch** can reach, and needs a test of its own
+elsewhere. It is not for a port that does not work.
+
+A synth with hundreds of ports takes minutes. Then write several tests with a `share` each: they run at the same time.
 
 **Check:** conformance passes, and all of the plugin's earlier tests and lints still do.
 

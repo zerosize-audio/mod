@@ -14,7 +14,7 @@ twice. File names and lines refer to the commits in the last section and will dr
 | Gizmo | Worker | 44.1 kHz | ≥512 fr | Chip registers per voice | Medium | After the Iron Rule decision |
 | Bluebox | Worker | 48 kHz, analog 96–768 kHz | ~1600 fr | 8 control voltages per voice | Medium | 5 |
 | digicore | Audio thread | 121 kHz | ~32 fr | Speed, filter, volume | Medium | 3 |
-| eight-rs | Audio thread | 48 kHz | Not reported | 8 controllers, 7-bit | Small FSVR change, prototyped | 6 |
+| eight-rs | Audio thread | 48 kHz | Not reported | 8 controllers, 7-bit | A patch for FSVR, done | 6 |
 | K5000RS | Worker | 44.1 kHz | ≥512 fr | Pitch, cutoff, amp per voice, 1.4 kHz | Small to medium | 4 |
 
 ### The usual destinations
@@ -28,7 +28,7 @@ Where each synth's pitch, cutoff and so on are. "–" means it has none.
 | Gizmo | Step | K1 + K2 | Resonant modes only | – | LVOL + RVOL | LVOL, RVOL | ESP input |
 | Bluebox | Needs work | Channel 4 | Channel 6 | Channel 0 | Channel 7 | `drain_mixed` | Filter input |
 | digicore | Speed | Firmware filter | – | Fold | Output gain | – | – |
-| eight-rs (after FSVR) | Channel pitch | Filter cutoff | Filter resonance | Formant frequency | Part level | Channel pan | – |
+| eight-rs (with the patch) | Channel pitch | Filter cutoff | Filter resonance | Formant frequency | Part level | Channel pan | – |
 | K5000RS | `lfo_pitch_mul` | `lfo_cut_steps` | – | Formant bias | `lfo_dca_mul` | Pan | – |
 
 Main output and MIDI gate, key and velocity can be published by every synth, so they are not repeated below.
@@ -202,46 +202,31 @@ voice. Separate LFO and envelope values have no known address in the DSP.
 
 ## eight-rs
 
-FSVR, the C++ engine inside, accepts only MIDI and returns stereo †. Today that leaves cutoff, resonance, formant, FM depth
-and four knobs as 7-bit CC, plus 14-bit pitch bend. **Real support needs a change to FSVR, and I prototyped the hardest
-part of it** in a scratch copy: audio-rate phase modulation of every operator, and audio-rate filter cutoff, per part.
+FSVR, the C++ engine inside, accepted only MIDI and returned stereo †. eight-rs now carries a **patch for FSVR**
+(`crates/eight-core/patches/fsvr-xmod.patch`), which its build applies to a copy: FSVR itself stays an unchanged submodule. The
+patch adds inputs, moved parameters and taps, and splits the resampler from the engine so that XMOD runs at 48 kHz.
 
-| Check on the prototype (x86-64, AVX2) | Result |
-|---|---|
-| No routes, against the original engine | Bit-identical (8 renders, with and without the filter) |
-| Routed at zero depth | Bit-identical |
-| FSVR's own self-test | Passes |
-| Block of 64 against 480 frames, modulated | Bit-identical |
-| 100 Hz phase modulation of a 220 Hz note, depth 0.2 turn | Sideband at 320 Hz rises from −124 to −27 dB |
-| 100 Hz cutoff modulation of the same note, deep | Sideband at 320 Hz rises from −124 to −34 dB |
-| Cost, 8 notes with the filter on | 7.0 % of a core to 7.8 % with both |
-
-The change is about 30 lines in 10 files. Modulated output was not compared between instruction sets, and ARM was not tried.
-
-| Destination | Point in FSVR | Unit | Rate | State |
-|---|---|---|---|---|
-| Phase modulation, all operators | `render_chan`, `render_group` | Cycles | Audio | Prototyped |
-| Filter cutoff | `filter_bank`, beside its EG and LFO | Octaves, scale to be measured | Audio | Prototyped |
-| Pitch, formant frequency, operator level | `refresh_op` | Semitones, Gain | 3 kHz | To write |
-| Resonance | `reso_a`, `reso_b` | Normalized | Control | To write |
-| Pan, part level | `mix_sample` | Gain | Audio | To write |
+| Destination | Point in FSVR | Unit | Rate |
+|---|---|---|---|
+| Phase of a part's voiced operators | `render_chan`, `render_group` | Cycles | Audio |
+| Filter cutoff of a part | The filter bank, beside its EG and LFO | Octaves, measured | Audio |
+| Level of a part | `mix_sample` | Gain | Audio |
+| Pitch and formant shift of a part | The operators' refresh | Semitones | 3 kHz |
+| Pan of a part | The tick | Normalized | 192 Hz |
+| Every other parameter of the FS1R that is an amount, about 750 | The patch's bytes, moved during the render and put back after it | Normalized | 192 Hz |
 
 The FS1R's **formant frequencies** are the prize: no other synth here can let another one move a vowel.
 
-**Sources to add.** LFO 1 per channel, LFO 2 and filter envelope per sample, operator envelopes and outputs, Fseq position. The
-engine already computes all of them.
+**Sources.** The output of each part before the effects, the 16 operators and their envelopes, both LFOs, the pitch and filter
+envelopes, and the position in the Fseq. What belongs to voices follows the newest one, except the operators, which are the sum.
 
-**Work list**
-1. Fork FSVR into zerosize-audio and offer the change upstream. The submodule points to `musicastudio/FSVR`.
-2. A new `Device` call and C function that take the offset buffers and return taps. FSVR keeps its internals private.
-3. Report the resampler's delay to the host. It is missing today, and alignment would be off without it.
-
-**Watch for**
-- `refresh_op` is skipped while nothing changes. Offsets must defeat that, which costs CPU while routed.
-- A lane that goes silent is rendered again by the scalar loop, so offsets must be read by frame number, never consumed.
-- Sleeping engines and silent channels compute nothing, so their sources stop.
-- The host's block is resampled to 48 kHz in chunks of 256 frames. Offsets must follow the same chunks.
-- CC-based modulation writes into the part's data and can leak into a saved patch. Do not use it once the FSVR call exists.
+**Good to know**
+- The parameters come from eight-rs's own table, so a new one cannot be forgotten. The choices in it (waves, algorithms, effect
+  types, switches) are not shared, and neither is what routes MIDI.
+- A voice's and an operator's parameters are one port each, which moves them in all four parts.
+- An effect parameter means something else in each effect type. The port follows the type.
+- Envelope times and levels are read when a note starts, as in the FS1R.
+- The page has two steps to pick from so many ports: first the group, then the port.
 
 ## K5000RS
 

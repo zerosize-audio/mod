@@ -28,17 +28,20 @@ impl fmt::Display for Problems {
 impl std::error::Error for Problems {}
 
 type Stereo = Vec<[f32; 2]>;
+type New<M> = Box<dyn Fn() -> M>;
 type Play<M> = Box<dyn Fn(&mut M, u8, bool)>;
 
 /// Checks a synth. See the [module](self).
 pub struct Conformance<M: Modulate> {
-    new: Box<dyn Fn() -> M>,
+    new: New<M>,
+    others: Vec<New<M>>,
     play: Play<M>,
     ids: Option<String>,
     baseline: Option<Stereo>,
     exempt: Vec<(&'static str, &'static str)>,
     frames: usize,
     block: usize,
+    share: (usize, usize),
 }
 
 impl<M: Modulate> Conformance<M> {
@@ -47,13 +50,24 @@ impl<M: Modulate> Conformance<M> {
     pub fn new(new: impl Fn() -> M + 'static, play: impl Fn(&mut M, u8, bool) + 'static) -> Self {
         Self {
             new: Box::new(new),
+            others: Vec::new(),
             play: Box::new(play),
             ids: None,
             baseline: None,
             exempt: Vec::new(),
             frames: 48_000,
             block: 64,
+            share: (0, 1),
         }
+    }
+
+    /// The same synth with another patch, for ports that one patch cannot all use: two effects in one place, or an
+    /// envelope that only one mode has. It is enough if a port works in one of the patches. All other checks have to pass
+    /// in each, except [`baseline`](Self::baseline), which belongs to the first.
+    #[must_use]
+    pub fn also(mut self, new: impl Fn() -> M + 'static) -> Self {
+        self.others.push(Box::new(new));
+        self
     }
 
     /// The list of all port ids, one per line, that is kept in the repository. Projects store ids: this finds one that
@@ -91,10 +105,27 @@ impl<M: Modulate> Conformance<M> {
         self
     }
 
+    /// Moves only every `of`th destination and closes every `of`th loop, beginning with number `which`. A synth with
+    /// hundreds of ports is checked faster by several tests with a share each, since tests run at the same time.
+    ///
+    /// # Panics
+    ///
+    /// If `which` is not less than `of`.
+    #[must_use]
+    pub fn share(mut self, which: usize, of: usize) -> Self {
+        assert!(which < of);
+        self.share = (which, of);
+        self
+    }
+
+    fn is_mine(&self, number: usize) -> bool {
+        number % self.share.1 == self.share.0
+    }
+
     /// Renders the test notes with nothing routed: keys 48, 55 and 64 one after another, all released after two thirds.
     #[must_use]
     pub fn render_plain(&self) -> Vec<[f32; 2]> {
-        self.run(&mut self.buffers()).0
+        self.run(&self.new, &mut self.buffers()).0
     }
 
     fn buffers(&self) -> Buffers {
@@ -102,8 +133,8 @@ impl<M: Modulate> Conformance<M> {
     }
 
     /// Returns the output, and for each source the lowest and highest value and whether it was always finite.
-    fn run(&self, buffers: &mut Buffers) -> (Stereo, Vec<(f32, f32, bool)>) {
-        let mut synth = (self.new)();
+    fn run(&self, new: &New<M>, buffers: &mut Buffers) -> (Stereo, Vec<(f32, f32, bool)>) {
+        let mut synth = new();
         let mut seen = vec![(f32::MAX, f32::MIN, true); M::Source::ALL.len()];
         let mut output = Vec::with_capacity(self.frames);
         let (mut left, mut right) = (vec![0.0; self.block], vec![0.0; self.block]);
@@ -140,7 +171,21 @@ impl<M: Modulate> Conformance<M> {
     pub fn check(&self) -> Result<(), Problems> {
         let mut problems = self.declarations();
         // Behaviour means little while names are wrong, but it is still worth knowing.
-        problems.extend(self.behaviour());
+        let (mut silent, mut still) = (self.sources(), self.dests());
+        if self.behaviour(&self.new, self.baseline.as_ref(), &mut silent, &mut still, &mut problems) {
+            for (i, new) in self.others.iter().enumerate() {
+                let mut found = Vec::new();
+                self.behaviour(new, None, &mut silent, &mut still, &mut found);
+                problems.extend(found.into_iter().map(|p| format!("in patch {}, {p}", i + 2)));
+            }
+            let id = |source: &M::Source| M::source(*source).shared().map_or("", |i| i.id.0);
+            problems
+                .extend(silent.iter().map(|s| format!("{}: is declared as a source, but publishes nothing", id(s))));
+            let id = |dest: &M::Dest| M::dest(*dest).shared().map_or("", |i| i.id.0);
+            problems.extend(
+                still.iter().map(|d| format!("{}: is declared as a destination, but moving it changes nothing", id(d))),
+            );
+        }
         if problems.is_empty() { Ok(()) } else { Err(Problems(problems)) }
     }
 
@@ -200,70 +245,92 @@ impl<M: Modulate> Conformance<M> {
         problems
     }
 
-    fn behaviour(&self) -> Vec<String> {
-        let mut problems = Vec::new();
-        let plain = self.render_plain();
-        if plain != self.render_plain() {
+    fn is_exempt(&self, id: PortId) -> bool {
+        self.exempt.iter().any(|(e, _)| *e == id.0)
+    }
+
+    /// The sources that have to publish something.
+    fn sources(&self) -> Vec<M::Source> {
+        let checked = |s: &M::Source| M::source(*s).shared().is_some_and(|i| !self.is_exempt(i.id));
+        M::Source::ALL.iter().copied().filter(checked).collect()
+    }
+
+    /// The destinations that have to change something.
+    fn dests(&self) -> Vec<M::Dest> {
+        let checked =
+            |d: &M::Dest| self.is_mine(d.index()) && M::dest(*d).shared().is_some_and(|i| !self.is_exempt(i.id));
+        M::Dest::ALL.iter().copied().filter(checked).collect()
+    }
+
+    /// Checks one patch. Takes the ports that work out of `silent` and `still`. Returns whether it could check them.
+    fn behaviour(
+        &self,
+        new: &New<M>,
+        baseline: Option<&Stereo>,
+        silent: &mut Vec<M::Source>,
+        still: &mut Vec<M::Dest>,
+        problems: &mut Vec<String>,
+    ) -> bool {
+        let plain = self.run(new, &mut self.buffers()).0;
+        if plain != self.run(new, &mut self.buffers()).0 {
             problems.push("the synth does not render the same twice, so nothing else can be checked".to_owned());
-            return problems;
+            return false;
         }
         if plain.iter().all(|x| *x == [0.0; 2]) {
             problems.push("the synth is silent while keys 48, 55 and 64 are held".to_owned());
         }
-        if self.baseline.as_ref().is_some_and(|b| *b != plain) {
+        if baseline.is_some_and(|b| *b != plain) {
             problems.push("without routes, the output is not what it was before XMOD".to_owned());
         }
-        let exempt = |id: PortId| self.exempt.iter().any(|(e, _)| *e == id.0);
-
         let mut buffers = self.buffers();
         buffers.wanted.fill(true);
-        let (listened, seen) = self.run(&mut buffers);
+        let (listened, seen) = self.run(new, &mut buffers);
         if listened != plain {
             problems.push("listening to the sources changes the output".to_owned());
         }
         for (source, (low, high, finite)) in M::Source::ALL.iter().zip(seen) {
-            let Some(info) = M::source(*source).shared().filter(|i| !exempt(i.id)) else { continue };
+            let Some(info) = M::source(*source).shared().filter(|i| !self.is_exempt(i.id)) else { continue };
             let id = info.id.0;
             // Audio may peak higher when voices add up.
             let limit = if info.rate == Rate::Audio { 16.0 } else { 1.01 };
             let floor = if info.bipolar { -limit } else { -0.01 };
             if !finite {
                 problems.push(format!("{id}: publishes values that are not numbers"));
-            } else if low == 0.0 && high == 0.0 {
-                problems.push(format!("{id}: is declared as a source, but publishes nothing"));
             } else if low < floor || high > limit {
                 problems.push(format!("{id}: goes from {low} to {high}, outside {floor} to {limit}"));
             }
+            if !finite || low != 0.0 || high != 0.0 {
+                silent.retain(|s| s != source);
+            }
         }
 
-        for dest in M::Dest::ALL {
-            let Some(info) = M::dest(*dest).shared().filter(|i| !exempt(i.id)) else { continue };
+        still.retain(|dest| {
+            let Some(info) = M::dest(*dest).shared() else { return false };
             let moves = [0.5, -0.5].into_iter().any(|part| {
                 let mut buffers = self.buffers();
                 buffers.routed[dest.index()] = true;
                 buffers.dests[dest.index()].fill(part * info.max_depth);
-                let output = self.run(&mut buffers).0;
+                let output = self.run(new, &mut buffers).0;
                 if output.iter().flatten().any(|x| !x.is_finite()) {
                     problems.push(format!("{}: moving it makes the output infinite", info.id.0));
                 }
                 output != plain
             });
-            if !moves {
-                problems.push(format!("{}: is declared as a destination, but moving it changes nothing", info.id.0));
-            }
-        }
+            !moves
+        });
         // Everything that is wrong with one ring is usually wrong with the others too.
-        problems.extend((0..=M::Source::ALL.len()).find_map(|shift| self.feedback(shift).err()));
-        problems
+        let mut loops = (0..=M::Source::ALL.len()).filter(|shift| self.is_mine(*shift));
+        problems.extend(loops.find_map(|shift| self.feedback(new, shift).err()));
+        true
     }
 
     /// The synth in feedback loops, as when it modulates itself or modulates a neighbour that modulates it: every
     /// destination follows a source at full depth, one block late. `shift` says which source; the last one is the output.
     /// The routes end after half of the time, and then the synth has to play as if nothing had been.
-    fn feedback(&self, shift: usize) -> Result<(), String> {
+    fn feedback(&self, new: &New<M>, shift: usize) -> Result<(), String> {
         /// What other synths would not hear any more either.
         const LOUDEST: f32 = 64.0;
-        let mut synth = (self.new)();
+        let mut synth = new();
         let mut buffers = self.buffers();
         buffers.wanted.fill(true);
         let sources = M::Source::ALL.len() + 1;

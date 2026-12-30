@@ -15,6 +15,8 @@ const INFINITE: u8 = 7;
 const BREAKS_IN_A_LOOP: u8 = 8;
 const DIES_IN_A_LOOP: u8 = 9;
 const HOWLS: u8 = 10;
+/// Ignores the level if `mute` is set, as a patch may.
+const ONE_PATCH: u8 = 11;
 
 ports! { enum Source { Osc, Hidden } }
 ports! { enum Dest { Level, Pitch } }
@@ -25,6 +27,7 @@ struct Toy<const BUG: u8> {
     phase: f32,
     offset: f32,
     broken: bool,
+    mute: bool,
 }
 
 static MADE: AtomicU8 = AtomicU8::new(0);
@@ -73,7 +76,7 @@ impl<const BUG: u8> Modulate for Toy<BUG> {
             if BUG != SILENT_SOURCE {
                 block.tap(Source::Osc, None, i, &[if BUG == OUT_OF_RANGE { 100.0 * wave } else { wave }]);
             }
-            let offset = if BUG == DEAD_DEST { 0.0 } else { block.control(Dest::Level, None, i) };
+            let offset = if BUG == DEAD_DEST || self.mute { 0.0 } else { block.control(Dest::Level, None, i) };
             left[i] = wave * (0.3 + offset) * if self.on > 0 { 1.0 } else { 0.0 };
             if BUG == INFINITE && offset != 0.0 {
                 left[i] /= 0.0;
@@ -100,7 +103,7 @@ impl<const BUG: u8> Modulate for Toy<BUG> {
 fn check<const BUG: u8>(ids: &str) -> Vec<String> {
     let new = || {
         let phase = if BUG == NOT_REPEATABLE { f32::from(MADE.fetch_add(1, Relaxed)) / 256.0 } else { 0.0 };
-        Toy::<BUG> { on: 0, phase, offset: 0.0, broken: false }
+        Toy::<BUG> { on: 0, phase, offset: 0.0, broken: false, mute: false }
     };
     let play = |toy: &mut Toy<BUG>, _, on| toy.on += if on { 1 } else { -1 };
     Conformance::new(new, play).ids(ids).length(4800, 64).check().err().map_or_else(Vec::new, |p| p.0)
@@ -220,4 +223,27 @@ fn an_exemption_with_a_reason_is_accepted() {
     let play = |toy: &mut Toy<DEAD_DEST>, _, on| toy.on += if on { 1 } else { -1 };
     let check = Conformance::new(Toy::<DEAD_DEST>::default, play).length(4800, 64);
     assert_eq!(check.exempt("level", "works only with an input").check(), Ok(()));
+}
+
+#[test]
+fn a_port_may_work_in_another_patch() {
+    let toy = |mute| move || Toy::<ONE_PATCH> { mute, ..Toy::default() };
+    let play = |toy: &mut Toy<ONE_PATCH>, _, on| toy.on += if on { 1 } else { -1 };
+    let check = |other| Conformance::new(toy(true), play).also(toy(other)).ids(IDS).length(4800, 64).check();
+    assert_eq!(check(false), Ok(()));
+    finds(&check(true).unwrap_err().0, "level: is declared as a destination, but moving it changes nothing");
+
+    let bad = Conformance::new(Toy::<HOWLS>::default, |toy, _, on| toy.on += if on { 1 } else { -1 });
+    let problems = bad.also(Toy::default).length(4800, 64).check().unwrap_err().0;
+    assert!(problems.len() == 2 && problems[1].starts_with("in patch 2, a feedback loop"), "{problems:?}");
+}
+
+#[test]
+fn the_shares_of_several_tests_find_everything_together() {
+    let play = |toy: &mut Toy<DEAD_DEST>, _, on| toy.on += if on { 1 } else { -1 };
+    let new = Toy::<DEAD_DEST>::default;
+    let check = |which| Conformance::new(new, play).length(4800, 64).share(which, 2).check();
+    // The level is the first destination.
+    assert!(check(0).unwrap_err().to_string().contains("level: is declared as a destination"));
+    assert_eq!(check(1), Ok(()));
 }
