@@ -15,6 +15,7 @@
 | The synth appears twice in the studio | A `Panel` clone is left over: in the editor, or the old seat was not dropped before the new `join` | See `templates/seat.rs` and `page.md` |
 | A project opens without its routes | The host gave the state after audio was set up, and nobody called `prepare` again | Call it after `load` |
 | Undo in the host makes the synth a new one | `join` was called again for the same id while it was still in use | `Panel::restore` first; it returns `false` only for another synth's state |
+| An old project or preset, saved without XMOD, is loaded | It says nothing about routes | Do not call `Seat::load`: the synth keeps its place and its routes |
 | A plugin scan starts threads or makes folders | `join` in the constructor | Join when the host sets up audio |
 | Routes wobble or drop out after a loop | `song` is the time of the output, not of the input | See `timing.md` |
 | A test for allocations fails now and then | The test counts all threads, and the test runner allocates too | Count per thread |

@@ -91,9 +91,15 @@ impl Modulate for Tiny {
 
 `examples/native` in the SDK's repository is a complete synth with voices.
 
-**This example is written to be short, not fast.** Looking up offsets for each sample costs a third more time in a small
-synth, also for people who use no routes. Look up `block.audio(dest, None)` once per block, `tap` whole slices, and ask
-`block.wanted` before you prepare a signal. Measure the time without routes against the untouched clone.
+## Speed
+
+The example is written to be short, not fast. In a small synth, code like it took 30 to 80 % longer, also for people who use no
+routes. What helps:
+
+- Look up `block.audio(dest, None)` once per block, not per sample. It is `None` without a route.
+- `tap` whole slices, and ask `block.wanted` before you prepare a signal.
+- Offsets inside the sample loop stop the compiler from computing a coefficient (`tan`, `exp`, `powf`) once per block. Compute it
+  before the loop, and again per sample only if its destination has a route.
 
 ## When the engine is a crate of its own
 

@@ -54,7 +54,7 @@ Done together on purpose: **every step taken in Heliosyn is written into the ski
 | 3.2 | Heliosyn: every remaining parameter is a port or `NotShared` | Conformance |
 | 3.3 | Skill draft: `SKILL.md`, `native.md`, `timing.md`, `page.md`, templates, scripts | Its examples compile as doc tests |
 | 3.4 | Marketplace and plugin files, install instructions in the README | `claude plugin validate` passes; installs from the repo |
-| 3.5 | **Skill test A:** the native example with its XMOD code removed; a fresh agent has only the skill | Conformance passes in 3 of 3 runs; also run without the skill, to compare |
+| 3.5 | **Skill test A:** the native example with its XMOD code removed; a fresh agent has only the skill | Conformance passes in 3 of 3 runs; also run without the skill, to compare. **Done:** 3 of 3, and the run without it passed too, so a synth this small does not show what the skill is worth. The reports found four faults in the SDK, now fixed |
 
 ## Step 4. VXT
 
