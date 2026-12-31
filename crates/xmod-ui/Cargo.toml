@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-egui = { version = "0.31", default-features = false }
+egui = { version = "0.37", default-features = false }
 zerosize-xmod.workspace = true
 # A synth has to name the same branch, or cargo builds the kit twice and the page does not find the synth's skin.
 zerosize-ui = { git = "https://github.com/zerosize-audio/ui.git", branch = "main" }

@@ -178,7 +178,13 @@ fn more_than_six_synths_scroll() {
     // What is selected is in view as well: its name stands in the grid twice and above the routes.
     assert_eq!(screen.texts().iter().filter(|(t, _)| t == "STRINGS").count(), 3);
     let modifiers = Modifiers::NONE;
-    let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, 1.0), modifiers };
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers,
+    };
     screen.frame(vec![Event::PointerMoved(screen.cell("VXT 1", "VXT 1"))]);
     for _ in 0..6 {
         screen.frame(vec![wheel.clone()]);

@@ -4,7 +4,7 @@ For adding XMOD to a synth, see the [README](../README.md).
 
 ## Checks
 
-CI runs all of these on every push: Linux, macOS and Windows with stable Rust, and Linux with Rust 1.89.
+CI runs all of these on every push: Linux, macOS and Windows with stable Rust, and Linux with Rust 1.95.
 
 ```sh
 cargo test

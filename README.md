@@ -80,7 +80,7 @@ fn tab(xmod: &mut Xmod, ui: &mut egui::Ui, content: egui::Rect) {
    nothing, a destination that does nothing, a changed id, output that changed although nothing is connected, and a synth that breaks in
    a feedback loop.
 
-A build needs Rust 1.89 and libclang. The interface is documented in the code: `cargo doc --open --no-deps`.
+A build needs Rust 1.95 and libclang. The interface is documented in the code: `cargo doc --open --no-deps`.
 
 ## Contents
 
