@@ -22,8 +22,8 @@ and the synths can influence each other in loops.
 - **Modulation is an offset added after the firmware**, at the emulated chip or analog stage. The patch never
   changes, and with no routes the output must be bit-identical to today's.
 
-The one cost you will notice: an audio-rate route arrives **about one host buffer late**, unless the receiver
-reports extra latency to cancel it (section 6).
+The one cost you will notice: a synth that is modulated answers **about one host buffer later** when it is played live. It
+reports that as latency, so a song that plays is on time (section 6).
 
 ## 2. Scope
 
@@ -541,7 +541,7 @@ with the SDK.
 |---|---|
 | Sandboxed macOS hosts block shared memory | File-backed iceoryx2 in the host's own folder; tested in a real sandbox in CI |
 | iceoryx2 is still 0.x and changes between releases | Exact version pinned; everything behind `Link`, so it can be replaced |
-| Hosts that render tracks ahead (REAPER, possibly others) | The route measures how late its data is and raises its own delay; the page shows it (section 6) |
+| Hosts that render tracks ahead (REAPER, possibly others) | The route measures how late its data is and raises its own delay; the page shows it, and the synth waits longer from the next stop on (section 6) |
 | VXT's hooks are addresses in Roland's OS 2.02 | Check the code there at start-up; if it differs, leave the voices alone; output and Ext In still work ([synths.md](synths.md#vxt-pilot-done)) |
 | Envelopes and LFOs inside other original firmware are not located yet | Search for them as was done for VXT ([synths.md](synths.md#sources-still-to-find)) |
 | Feedback between synths can get loud | Clamps, limiter, MUTE ALL ROUTES; a new route starts at a quarter of the range |
