@@ -6,7 +6,11 @@
 #[allow(clippy::duplicate_mod)]
 mod common;
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 
 use common::{FORMAT, Slot, settle};
 use iceoryx2::prelude::ZeroCopySend;
@@ -28,6 +32,9 @@ fn folder() -> PathBuf {
 fn open(folder: &std::path::Path) -> Shared {
     Shared::open(folder, LAYOUT).unwrap()
 }
+
+/// On Windows, a copy of iceoryx2 maps at most 1024 files. The two large tests share one, so they take turns.
+static LARGE: Mutex<()> = Mutex::new(());
 
 fn wait(mut until: impl FnMut() -> bool) {
     for _ in 0..1000 {
@@ -173,6 +180,7 @@ fn no_edit_gets_lost_when_there_are_many() {
 /// Beyond the limits, a synth is refused. Those who are connected notice nothing, and a place that gets free is used.
 #[test]
 fn the_limits_of_a_board_hold() {
+    let _large = LARGE.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = folder();
     let owner = open(&folder);
     let mut board = Board::create(&owner.node, OTHER, 9).unwrap();
@@ -211,6 +219,7 @@ fn a_card_of_the_full_size_arrives_and_a_longer_one_is_refused() {
 /// Hundreds of synths must not use up the files that the host may open.
 #[test]
 fn a_large_song_keeps_few_files_open() {
+    let _large = LARGE.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = folder();
     let links: Vec<_> = (0..4).map(|_| std::sync::Arc::new(open(&folder))).collect();
     let studios: Vec<_> = links.iter().map(|link| Studio::shared(link.clone())).collect();

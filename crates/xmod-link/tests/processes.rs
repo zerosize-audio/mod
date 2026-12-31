@@ -471,10 +471,20 @@ fn a_wild_evening_ends_in_order() {
     for synth in &mut synths {
         synth.expect("synths", &count.to_string());
         synth.expect("outdated", "0");
-        synth.ask("clear");
+    }
+    // Some requests may still be on their way, so once is not enough.
+    let started = Instant::now();
+    loop {
+        for synth in &mut synths {
+            synth.ask("clear");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        if synths.iter_mut().map(|s| s.ask("routes")).all(|routes| routes == "0") {
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 20, "there are routes that nobody can remove");
     }
     for synth in &mut synths {
-        synth.expect("routes", "0");
         synth.ask("send half");
     }
     for (synth, from) in synths.iter_mut().zip(ids.iter().cycle().skip(1)) {
