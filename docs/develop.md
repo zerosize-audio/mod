@@ -43,6 +43,9 @@ XMOD_FUZZ_SEED=1 XMOD_FUZZ_SECONDS=3600 cargo test -p zerosize-xmod-link --lib -
 cargo run -p zerosize-xmod-ui --example snapshot -- target/snapshots
 ```
 
+**Real plugins,** two in one song: `tools/measure.py` shows how late a route arrives, and whether a synth without routes still
+sounds as before. It needs CLAP builds and the synths' own system files.
+
 ## Changing what is in shared memory
 
 Synths are released at different times, so an old one and a new one often run together.
