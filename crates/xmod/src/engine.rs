@@ -65,6 +65,8 @@ pub struct Engine<M: Modulate> {
     plan: Plan,
     format: Option<Format>,
     offline: bool,
+    /// The song moved in the last block.
+    played: bool,
     /// Host frames before the current format, and engine frames since.
     stream: (f64, u64),
     buffers: Buffers,
@@ -88,6 +90,7 @@ impl<M: Modulate> Engine<M> {
             plan: Plan::default(),
             format: None,
             offline: false,
+            played: false,
             stream: (0.0, 0),
             buffers: Buffers::new::<M>(0),
             dests: M::Dest::ALL.iter().map(|d| M::dest(*d).shared()).collect(),
@@ -197,6 +200,12 @@ impl<M: Modulate> Engine<M> {
         for note in notes {
             self.buffers.note(note);
         }
+        if clock.playing && !std::mem::replace(&mut self.played, clock.playing) {
+            // A source may have been late once, as synths are while they boot. Those that we wait for get a new chance.
+            let waited = self.plan.inputs.iter_mut().filter(|i| i.lead > 0);
+            waited.filter_map(|i| i.line.as_mut()).for_each(Line::unlock);
+        }
+        self.played = clock.playing;
         let frames = left.len();
         let mut now = Now {
             stream: self.host_stream(),

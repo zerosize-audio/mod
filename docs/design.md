@@ -282,8 +282,9 @@ track that much earlier, and notes and modulation are both on time.
   a loop wait equally long for what comes from outside it.
 - **Nothing changes while the song plays**, except when somebody changes the routes. Then a wait may get longer at once,
   but shorter only when the song stands.
-- **A source that is still late** for 3 s, because of a host that renders ahead or a slow computer, is waited for from the
-  next stop on, up to 2048 frames more.
+- **A source that is still late** whenever the song plays, because of a host that renders ahead or a slow computer, is
+  waited for from the next stop on, up to 2048 frames more. It counts if it is late in the first second and stays so for 3.
+  A synth that is late while it boots, or stumbles once, changes nothing: each start of the song measures anew.
 - **The limit** is 12,288 frames, about 17 synths in a row at 512 frames.
 
 The price is that a synth with incoming routes answers later when it is played live.

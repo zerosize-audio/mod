@@ -36,7 +36,7 @@ const MAX_UNDO: usize = 100;
 const SAME_GESTURE: Duration = Duration::from_millis(700);
 /// How often an instance looks after itself.
 const TICK: Duration = Duration::from_millis(15);
-/// Seconds after which a delay counts as lasting.
+/// Seconds after which a delay counts as lasting, if it was there in the first second of the song.
 const LASTING: u32 = 3;
 /// The most that a synth waits because of it, in host frames at 48 kHz. More would make it hard to play.
 const MAX_LATE: u32 = 2048;
@@ -270,6 +270,8 @@ struct Late {
     lasting: HashMap<InstanceId, u32>,
     /// What the wait makes up for already. Follows `lasting` only while the song stands.
     counted: HashMap<InstanceId, u32>,
+    /// The frame at which the song began to move. `None` while it stands.
+    began: Option<u64>,
     /// Frames rendered at the last look, and when that changed.
     frames: Option<(u64, Instant)>,
 }
@@ -694,13 +696,21 @@ impl State {
         !playing || now - since > Duration::from_millis(500)
     }
 
-    /// Some hosts render tracks ahead, and some computers are slow. Then a source comes later than the wait covers.
+    /// Some hosts render tracks ahead, and some computers are slow. Then a source comes later than the wait covers, from
+    /// the start of the song on. One that is late only later has stumbled, and so has one that is still booting: waiting
+    /// for that would make the synth harder to play for nothing.
     fn learn(&mut self, sources: &[InstanceId], rate: u32, frame: u64, stands: bool) {
-        let Late { seen, lasting, counted, .. } = &mut self.late;
+        let Late { seen, lasting, counted, began, .. } = &mut self.late;
         for map in [&mut *lasting, &mut *counted] {
             map.retain(|id, _| sources.contains(id));
         }
-        seen.retain(|id, _| sources.contains(id));
+        if stands {
+            counted.clone_from(lasting);
+            seen.clear();
+            *began = None;
+            return;
+        }
+        let began = *began.get_or_insert(frame);
         let mut worst = HashMap::new();
         for (wire, wired) in &self.inputs {
             let (state, delay, _) = wired.meter.get();
@@ -714,13 +724,10 @@ impl State {
             let (last, since) = seen.entry(id).or_insert((delay, frame));
             if *last != delay {
                 (*last, *since) = (delay, frame);
-            } else if delay > 0 && frame - *since > u64::from(LASTING * rate) {
+            } else if delay > 0 && *since - began < u64::from(rate) && frame - began > u64::from(LASTING * rate) {
                 let total = counted.get(&id).unwrap_or(&0) + delay;
                 lasting.insert(id, total.min(MAX_LATE * rate.div_ceil(48_000)));
             }
-        }
-        if stands {
-            counted.clone_from(lasting);
         }
     }
 

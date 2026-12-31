@@ -207,6 +207,48 @@ fn a_source_that_is_always_late_is_waited_for_after_the_song() {
     assert_eq!(slots[1].wait.frames(), longer);
 }
 
+/// Synths fall behind while they boot, and computers stumble. That is no reason to be late for ever.
+#[test]
+fn a_source_that_stumbles_is_not_waited_for() {
+    let mut slots = studio(2, &[(0, 1)]);
+    let song = std::cell::Cell::new(0.0);
+    let run = |slots: &mut [Slot], blocks, playing| {
+        for _ in 0..blocks {
+            for slot in slots.iter_mut() {
+                render(slot, 512, song.get(), playing);
+            }
+            song.set(song.get() + 512.0);
+            settle(slots);
+        }
+    };
+    let stumble = |slots: &mut [Slot], playing| {
+        // The receiver runs three blocks ahead, and then waits for the source.
+        for i in 0..3 {
+            render(&mut slots[1], 512, song.get() + f64::from(i) * 512.0, playing);
+        }
+        for i in 0..3 {
+            render(&mut slots[0], 512, song.get() + f64::from(i) * 512.0, playing);
+        }
+        song.set(song.get() + 1536.0);
+    };
+    // Before the song, as while they boot.
+    run(&mut slots, 20, false);
+    stumble(&mut slots, false);
+    run(&mut slots, 500, false);
+    assert!(delays(&slots[1])[0].1 > 0);
+    assert_eq!(waits(&slots), [0, HOP]);
+    run(&mut slots, 400, true);
+    assert_eq!(delays(&slots[1]), [(RouteState::Live, 0)], "the song measures anew");
+    // In the middle of the song.
+    stumble(&mut slots, true);
+    run(&mut slots, 400, true);
+    assert!(delays(&slots[1])[0].1 > 0);
+    run(&mut slots, 1, false);
+    assert_eq!(waits(&slots), [0, HOP]);
+    run(&mut slots, 100, true);
+    assert_eq!(delays(&slots[1]), [(RouteState::Live, 0)]);
+}
+
 #[test]
 fn a_ring_of_waits_does_not_grow() {
     // Every synth moves every other one. All are in one loop.
