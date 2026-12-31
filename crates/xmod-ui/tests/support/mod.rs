@@ -204,24 +204,25 @@ impl Screen {
         metrics::content_rect(Rect::from_min_size(Pos2::ZERO, SIZE))
     }
 
-    pub fn frame(&mut self, events: Vec<Event>) {
+    pub fn frame(&mut self, mut events: Vec<Event>) {
         let info = egui::ViewportInfo { native_pixels_per_point: Some(self.scale), ..Default::default() };
         let modifiers = events.iter().find_map(|e| match e {
             Event::PointerButton { modifiers, .. } | Event::MouseWheel { modifiers, .. } => Some(*modifiers),
             _ => None,
         });
+        // egui learns which keys are held from this event alone.
+        events.insert(0, Event::ModifiersChanged(modifiers.unwrap_or_default()));
         let input = RawInput {
             time: Some(self.time),
             events,
-            modifiers: modifiers.unwrap_or_default(),
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
             viewports: std::iter::once((egui::ViewportId::ROOT, info)).collect(),
             ..Default::default()
         };
         self.time += 0.05;
         let page = &mut self.page;
-        self.out = self.ctx.run(input, |ctx| {
-            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+        self.out = self.ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                 let screen = ui.max_rect();
                 zerosize_ui::faceplate(ui);
                 Header::new("VXT").show(ui, |ui| page.readouts(ui), |ui| page.tools(ui));
@@ -231,6 +232,8 @@ impl Screen {
             });
         });
         self.textures.update(&self.out.textures_delta);
+        // egui wants to see that they were taken.
+        self.out.textures_delta.clear();
     }
 
     pub fn draw(&self) -> raster::Image {

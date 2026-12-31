@@ -406,7 +406,7 @@ plugins into helper processes with a separate sandbox each. Those synths would n
   new layout version (below).
 - **The file-backed service uses a part of its interface that is hidden from the documentation.** It changed between 0.10 and
   0.11. With the version pinned this matters only when we upgrade.
-- Rust 1.89 or later, and about 50 crates in the build.
+- Rust 1.89 or later (the page needs 1.95), and about 50 crates in the build.
 - Its publish/subscribe mode allocates memory in the writer whenever a reader connects, so it must not run on an audio
   thread. The blackboard does not.
 - Its signal handling is switched off, and it is never given the global configuration: a plugin must not change its host.
@@ -468,11 +468,11 @@ receiver; if there is none, it uses the source's newest voice. Up to 8 voice lan
 |---|---|---|
 | `zerosize-xmod` | Trait, ports, routes, engine, panel, resampling, test loopback, conformance tests | `serde`, `serde_json` (saved state), `getrandom` (ids) |
 | `zerosize-xmod-link` | Lanes, discovery, clock, edit requests | `iceoryx2`, exact version |
-| `zerosize-xmod-ui` | The XMOD page, drawn in the host synth's skin | `egui` 0.31, `zerosize-ui` branch `main` |
+| `zerosize-xmod-ui` | The XMOD page, drawn in the host synth's skin | `egui` 0.37, `zerosize-ui` branch `main` |
 
 The fourth deliverable is the integration skill (section 13).
 
-- Minimum Rust 1.89, set by iceoryx2. eight-rs, K5000RS and `zerosize-ui` state 1.88 and must raise it.
+- Minimum Rust 1.95, set by egui 0.37 (iceoryx2 needs 1.89). Synths that state an older one must raise it.
 - **A synth must name `zerosize-ui` by `branch = "main"`, as the page does.** VXT, Bluebox and digicore pin a `rev` today;
   cargo would then build the kit twice and the page could not see the synth's skin. Their lockfiles still pin the commit.
 - Building `iceoryx2` needs libclang on the build machine.

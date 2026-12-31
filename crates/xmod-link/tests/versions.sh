@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs other builds next to this one: older commits, named in `tests/older-builds.txt`, and this commit as other compilers
 # build it. Two synths are hardly ever made by the same one.
-# Usage: crates/xmod-link/tests/versions.sh, with a clone that has the whole history, and Rust 1.89 installed.
+# Usage: crates/xmod-link/tests/versions.sh, with a clone that has the whole history, and the oldest Rust that
+# `Cargo.toml` allows.
 set -eu
 cd "$(dirname "$0")/../../.."
 work=$(mktemp -d)
@@ -27,8 +28,9 @@ while read -r commit about; do
 done < crates/xmod-link/tests/older-builds.txt
 rm -rf "$work/target"
 
-echo "== this commit, by an older compiler"
-meet "$(CARGO_TARGET_DIR="$work/target" build . +1.89)" .
+oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+echo "== this commit, by Rust $oldest"
+meet "$(CARGO_TARGET_DIR="$work/target" build . "+$oldest")" .
 rm -rf "$work/target"
 
 # Rust may order the fields of a struct as it likes, unless we tell it not to. Here it does so at random.

@@ -25,8 +25,9 @@ fn xmod_tab(ui: &mut egui::Ui, page: &mut Xmod) {
 - **Before the host has set up audio** there is no panel. Draw one line of text that says so.
 - **Repainting:** the page asks for it by itself while it is shown.
 
-Test without a window: run an `egui::Context` with the skin installed, draw two frames with two synths and a route between
-them, and check that shapes come out. Then drop the seat, and check that the neighbour counts one synth less.
+Test without a window: with `run_ui` of an `egui::Context` that has the skin installed, draw two frames with two synths and a route between
+them, and check that shapes come out. Call `textures_delta.clear()` on each output, or egui panics in a debug build. Then drop
+the seat, and check that the neighbour counts one synth less.
 
 ## Without `zerosize-ui`
 

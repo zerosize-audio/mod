@@ -4,7 +4,7 @@ For adding XMOD to a synth, see the [README](../README.md).
 
 ## Checks
 
-CI runs all of these on every push: Linux, macOS and Windows with stable Rust, and Linux with Rust 1.89.
+CI runs all of these on every push: Linux, macOS and Windows with stable Rust, and Linux with Rust 1.95.
 
 ```sh
 cargo test
@@ -25,7 +25,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 | `xmod-link/tests/processes.rs` | Synths in separate processes: exact audio, waits, a crash, a frozen host, a deleted folder, a copy, the real folder. One starts, crashes, freezes and connects them at random, and all is in order afterwards |
 | `xmod-link/src/frozen.rs` | The memory's layout, type names, words and texts, and the version of iceoryx2, are what installed synths expect. Fails if they change under the same `LAYOUT` |
 | `xmod-link/src/later.rs` | What a later version may do without a new `LAYOUT`, and how one with a new `LAYOUT` looks to this one. Also the limits: 256 readers, 128 libraries, 256 edits at once, 48 synths, a card of 512 KiB |
-| `xmod-link/tests/versions.sh` | Builds of older commits, listed in `older-builds.txt`, next to this one. Also this commit built by Rust 1.89, and with the fields of its structs in random order. Needs the whole Git history |
+| `xmod-link/tests/versions.sh` | Builds of older commits, listed in `older-builds.txt`, next to this one. Also this commit built by the oldest Rust we support, and with the fields of its structs in random order. Needs the whole Git history |
 | `xmod-link/tests/full-disk.sh` | A full disk costs the connection, not the host. Linux only, needs the right to mount |
 | `xmod-link/tests/sandbox-macos.sh` | The same in macOS App Sandboxes. CI only |
 | `xmod-link/src/fuzz.rs` | A neighbour that writes nonsense into its memory does no harm |
