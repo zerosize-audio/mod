@@ -11,7 +11,7 @@
 //!     studio.join(&SynthInfo { name: "VXT", version: "1.0" }, saved);
 //!
 //! // When the host sets up audio:
-//! engine.prepare(Format { host_rate: 48_000.0, engine_rate: 44_100.0, host_buffer: 512, engine_buffer: 32, waits: true });
+//! engine.prepare(Format { host_rate: 48_000.0, engine_rate: 44_100.0, host_buffer: 512, engine_buffer: 32 });
 //!
 //! // On the audio thread:
 //! let (mut left, mut right) = ([0.0; 32], [0.0; 32]);

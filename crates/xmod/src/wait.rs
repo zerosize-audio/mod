@@ -56,7 +56,8 @@ impl Graph {
         }
         let sends = |r: &crate::Route| {
             let source = cards.iter().find(|c| c.id == r.from.instance);
-            source.is_some_and(|c| c.sources.iter().any(|s| s.id == r.from.port))
+            // One that is not open yet counts: a project loads its synths one by one, and some hosts ask only once.
+            source.is_none_or(|c| c.sources.iter().any(|s| s.id == r.from.port))
         };
         for card in cards {
             let known = |r: &crate::Route| card.dests.iter().any(|d| d.id == r.to.port);

@@ -15,8 +15,8 @@ use std::{
 };
 
 use crate::{
-    Address, Card, Curve, DestCard, Edit, Engine, InstanceId, Modulate, Ports, Rate, Route, RouteId, SourceCard, Wait,
-    builtin,
+    Address, Card, Curve, DestCard, Edit, Engine, Format, InstanceId, Modulate, Ports, Rate, Route, RouteId,
+    SourceCard, Wait, builtin,
     input::Line,
     link::{ClaimError, Link, LinkError, Outdated},
     loopback::Loopback,
@@ -541,11 +541,18 @@ impl Panel {
         all
     }
 
-    /// How long the plugin has to delay its input, so that its routes arrive on time. The plugin asks for it again
-    /// whenever the host prepares it, and keeps it for the audio thread.
+    /// Asks how long the plugin has to delay its input, so that its routes arrive on time. By asking it promises to do
+    /// so and to report it as latency. One that never asks gets its routes a buffer late.
+    ///
+    /// Call it with the format that the engine gets, each time the host prepares the plugin, and give what it returns
+    /// to the audio thread. The number is right at once, also for routes of a project that was just loaded.
     #[must_use]
-    pub fn wait(&self) -> Wait {
-        self.inner().exchange.wait.clone()
+    pub fn wait(&self, format: &Format) -> Wait {
+        let exchange = &self.inner().exchange;
+        exchange.host_rate.store(format.host_rate as u32, Relaxed);
+        exchange.host_buffer.store(format.host_buffer as u32, Relaxed);
+        self.inner().tick();
+        exchange.wait.clone()
     }
 
     /// Beats per minute, and whether the song plays. `None` before the first block.

@@ -43,7 +43,10 @@ impl<M: Modulate> Seat<M> {
 
     /// Takes the synth's place, or goes back to the one that a project remembers. Call it every time the host sets up
     /// audio. `studio` is `zerosize_xmod_link::studio` in a plugin, and `Studio::loopback` in a test.
-    pub fn prepare(&self, studio: impl FnOnce() -> Studio, format: Format) {
+    ///
+    /// Returns how long the plugin has to delay its input: see `timing.md`. Give it to the audio thread.
+    #[must_use]
+    pub fn prepare(&self, studio: impl FnOnce() -> Studio, format: Format) -> Wait {
         let mut state = self.state();
         let loaded = state.loaded.take();
         let stays = state.panel.as_ref().is_some_and(|panel| loaded.as_ref().is_none_or(|saved| panel.restore(saved)));
@@ -55,6 +58,7 @@ impl<M: Modulate> Seat<M> {
             self.to_renderer.send(Wiring::Join(Box::new(engine))).ok();
         }
         self.to_renderer.send(Wiring::Format(format)).ok();
+        state.panel.as_ref().map(|panel| panel.wait(&format)).unwrap_or_default()
     }
 
     /// The host has loaded a project or preset. It takes effect with the next [`Self::prepare`], so call that too if the
@@ -73,12 +77,6 @@ impl<M: Modulate> Seat<M> {
     /// The synth leaves the studio when the last clone of this is dropped, so nobody may keep one.
     pub fn panel(&self) -> Option<Panel> {
         self.state().panel.clone()
-    }
-
-    /// How long the plugin has to delay its input: see `timing.md`. Ask after every [`Self::prepare`] and give it to the
-    /// audio thread, which must not wait for the lock here.
-    pub fn wait(&self) -> Wait {
-        self.state().panel.as_ref().map(Panel::wait).unwrap_or_default()
     }
 }
 

@@ -11,8 +11,8 @@ A source is only known after it was rendered, so a synth that is modulated has t
 delays its input by `Wait::frames()` host frames and adds them to the latency it reports. The host starts the track earlier,
 and notes and modulation are both on time. Without incoming routes the wait is 0 and nothing may change, to the last bit.
 
-Every time the host prepares the plugin, after `Seat::prepare`, get the `Wait` from `Seat::wait` and keep it for the audio
-thread. It is no `Panel`, so the synth can still leave the studio. Then, there and at the start of every buffer:
+`Seat::prepare` returns the `Wait` each time the host prepares the plugin. Keep it for the audio thread: it is no `Panel`, so
+the synth can still leave the studio. Then, there and at the start of every buffer:
 
 1. `let frames = wait.frames();` It neither locks nor allocates. Use this one value for the whole buffer.
 2. Report `own latency + wait`. Most frameworks tell the host only if the number has changed. Check yours.
@@ -20,7 +20,11 @@ thread. It is no `Panel`, so the synth can still leave the studio. Then, there a
    inputs. What the user does in the editor needs no wait.
 4. Give `Clock` the position of the *delayed* input. With a worker that happens by itself, see below.
 
-Then set `waits: true` in `Format`. With `false` the synth still works, but every route is a buffer late.
+A plugin that never calls `Panel::wait`, which `Seat::prepare` does, still works, but its routes are a buffer late. One that
+calls it and does not wait hears them too early.
+
+A route counts from the moment it exists, also while its source is not open. So a project that loads its synths one by one
+has the right latency from the start.
 
 `wait` only gets shorter while the song stands, but then an event can become due before an older one. Keep their order.
 

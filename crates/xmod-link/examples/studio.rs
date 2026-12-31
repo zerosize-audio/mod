@@ -26,13 +26,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!("{} plays in {}", panel.name(), zerosize_xmod_link::default_folder().unwrap_or_default().display());
-    engine.prepare(Format {
-        host_rate: RATE,
-        engine_rate: RATE,
-        host_buffer: BLOCK,
-        engine_buffer: BLOCK,
-        waits: false,
-    });
+    engine.prepare(Format { host_rate: RATE, engine_rate: RATE, host_buffer: BLOCK, engine_buffer: BLOCK });
     let mut synth = Native::new(RATE as f32);
     synth.note_on(48);
     let mut met = BTreeSet::from([panel.id()]);

@@ -85,12 +85,12 @@ pub struct Slot {
     pub synth: Probe,
     pub engine: Engine<Probe>,
     pub panel: Panel,
+    pub wait: Wait,
     pub out: Vec<[f32; 2]>,
 }
 
 pub const INFO: SynthInfo = SynthInfo { name: "PROBE", version: "1" };
-pub const FORMAT: Format =
-    Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 512, engine_buffer: 512, waits: false };
+pub const FORMAT: Format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 512, engine_buffer: 512 };
 
 impl Slot {
     pub fn new(studio: &Studio, format: Format) -> Self {
@@ -100,7 +100,7 @@ impl Slot {
     pub fn restore(studio: &Studio, format: Format, saved: Option<&str>) -> Self {
         let (mut engine, panel) = studio.join(&INFO, saved);
         engine.prepare(format);
-        Self { synth: Probe::default(), engine, panel, out: Vec::new() }
+        Self { synth: Probe::default(), engine, panel, wait: Wait::default(), out: Vec::new() }
     }
 
     pub fn port(&self, port: &str) -> Address {

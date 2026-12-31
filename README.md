@@ -47,7 +47,7 @@ zerosize-ui = { git = "https://github.com/zerosize-audio/ui.git", branch = "main
 2. **Connect it to the plugin:**
 
 ```rust
-use zerosize_xmod::{Clock, Engine, Format, Modulate, Panel, SynthInfo};
+use zerosize_xmod::{Clock, Engine, Format, Modulate, Panel, SynthInfo, Wait};
 use zerosize_xmod_ui::Xmod;
 
 /// When the host creates the plugin. `saved` is what `Panel::save` returned for this project.
@@ -55,11 +55,12 @@ fn create<S: Modulate>(saved: Option<&str>) -> (Engine<S>, Panel) {
     zerosize_xmod_link::studio().join(&SynthInfo { name: "VXT", version: "1.0" }, saved)
 }
 
-/// When the host sets the sample rate and buffer size.
-fn prepare<S: Modulate>(engine: &mut Engine<S>, host_rate: f64, host_buffer: usize) {
-    // `waits` is for a plugin that delays its input by `Panel::wait` and reports it as latency. Then routes are on time.
-    let waits = false;
-    engine.prepare(Format { host_rate, engine_rate: host_rate, host_buffer, engine_buffer: host_buffer, waits });
+/// When the host sets the sample rate and buffer size. While a route moves the synth, the plugin has to delay its input by
+/// what this returns, and report it as latency. Then routes are on time.
+fn prepare<S: Modulate>(engine: &mut Engine<S>, panel: &Panel, host_rate: f64, host_buffer: usize) -> Wait {
+    let format = Format { host_rate, engine_rate: host_rate, host_buffer, engine_buffer: host_buffer };
+    engine.prepare(format);
+    panel.wait(&format)
 }
 
 /// On the thread that renders, instead of calling the synth. `song` is the position in host frames.

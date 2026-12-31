@@ -9,8 +9,7 @@ use seat::Seat;
 use zerosize_xmod::{Clock, Format, Studio, SynthInfo};
 
 const INFO: SynthInfo = SynthInfo { name: "NATIVE", version: "1" };
-const FORMAT: Format =
-    Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 64, engine_buffer: 64, waits: false };
+const FORMAT: Format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 64, engine_buffer: 64 };
 
 #[test]
 fn a_seat_follows_the_host() {
@@ -26,7 +25,7 @@ fn a_seat_follows_the_host() {
     };
     assert_eq!((seat.save(), render(&mut renderer)), (None, 0.5), "no place yet: it plays as before");
 
-    seat.prepare(|| studio.clone(), FORMAT);
+    let _ = seat.prepare(|| studio.clone(), FORMAT);
     renderer.follow();
     assert_ne!(render(&mut renderer), 0.5);
     assert_eq!(seat.panel().unwrap().clock(), Some((99.0, true)));
@@ -36,12 +35,12 @@ fn a_seat_follows_the_host() {
     seat.panel().unwrap().rename(id, "Bass");
     assert_ne!(seat.save().unwrap(), bare);
     seat.load(bare.clone());
-    seat.prepare(|| studio.clone(), FORMAT);
+    let _ = seat.prepare(|| studio.clone(), FORMAT);
     assert_eq!((seat.panel().unwrap().id(), seat.save()), (id, Some(bare)));
     let (other, _renderer) = Seat::<Native>::new(INFO);
-    other.prepare(Studio::loopback, FORMAT);
+    let _ = other.prepare(Studio::loopback, FORMAT);
     seat.load(other.save().unwrap());
-    seat.prepare(|| studio.clone(), FORMAT);
+    let _ = seat.prepare(|| studio.clone(), FORMAT);
     assert_eq!(seat.save(), other.save());
     assert_eq!(studio.join::<Native>(&INFO, None).1.instances().len(), 2, "the old one has left");
 }

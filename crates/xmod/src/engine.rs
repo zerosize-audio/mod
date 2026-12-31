@@ -26,9 +26,6 @@ pub struct Format {
     pub host_buffer: usize,
     /// The longest block given to [`Engine::render`], in engine frames.
     pub engine_buffer: usize,
-    /// The plugin delays its input by [`Wait`](crate::Wait) and adds that to the latency it reports.
-    /// If not, all its routes are late.
-    pub waits: bool,
 }
 
 /// When a block belongs to.
@@ -131,8 +128,6 @@ impl<M: Modulate> Engine<M> {
         self.signal = vec![0.0; frames];
         self.plan.inputs.iter_mut().filter_map(|i| i.line.as_mut()).for_each(Line::unlock);
         self.plan.outputs.iter_mut().filter_map(|o| o.publisher.as_mut()).for_each(Publisher::restart);
-        self.exchange.host_rate.store(format.host_rate as u32, Relaxed);
-        self.exchange.host_buffer.store(if format.waits { format.host_buffer as u32 } else { 0 }, Relaxed);
         self.format = Some(format);
     }
 

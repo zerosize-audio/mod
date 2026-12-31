@@ -169,7 +169,7 @@ An instance has two halves, so the audio path never touches the page or saved st
 let (mut engine, panel) = studio.join::<MySynth>(&info, saved_state);
 
 // Engine: moves to whichever thread renders, audio or worker. Never waits, never allocates after `prepare`.
-engine.prepare(Format { host_rate, engine_rate, host_buffer, engine_buffer, waits: true });
+engine.prepare(Format { host_rate, engine_rate, host_buffer, engine_buffer });
 engine.render(&mut synth, Clock { song, playing, tempo }, &notes, macros, [left, right]);
 
 // Panel: stays with the plugin and its editor. Edits routes, draws the page, saves.
@@ -275,6 +275,8 @@ track that much earlier, and notes and modulation are both on time.
 
 - **Only who receives waits.** Without incoming routes, or with all of them muted, a synth behaves and reports as it
   would without XMOD.
+- **A route counts as soon as it exists,** also while its source is not open. A project that loads its synths one by one has
+  the right latency from the start.
 - **Chains add up.** In A to B to C, B waits once and C twice. The longest way to a synth counts.
 - **Loops stay late.** Nobody in a loop can be last, so its routes keep their delay, and the page shows it. All synths of
   a loop wait equally long for what comes from outside it.

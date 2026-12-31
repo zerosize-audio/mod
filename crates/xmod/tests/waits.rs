@@ -4,20 +4,23 @@ mod common;
 use common::*;
 use zerosize_xmod::*;
 
-const WAITING: Format = Format { waits: true, ..FORMAT };
 /// One block and the reserve, in steps of 64.
 const HOP: u32 = 704;
 
 /// A plugin that does what [`Panel::wait`] says. Returns the wait.
 fn render(slot: &mut Slot, frames: usize, song: f64, playing: bool) -> u32 {
-    let wait = slot.panel.wait().frames();
+    let wait = slot.wait.frames();
     slot.render(frames, Clock { song: song - f64::from(wait), playing, tempo: 120.0 });
     wait
 }
 
+fn waiting(slot: Slot) -> Slot {
+    Slot { wait: slot.panel.wait(&FORMAT), ..slot }
+}
+
 fn studio(count: usize, routes: &[(usize, usize)]) -> Vec<Slot> {
     let studio = Studio::loopback();
-    let slots: Vec<_> = (0..count).map(|_| Slot::new(&studio, WAITING)).collect();
+    let slots: Vec<_> = (0..count).map(|_| waiting(Slot::new(&studio, FORMAT))).collect();
     connect(&slots, routes);
     slots
 }
@@ -48,7 +51,7 @@ fn play_wildly(slots: &mut [Slot], song: &mut f64, frames: usize, random: &mut R
 }
 
 fn waits(slots: &[Slot]) -> Vec<u32> {
-    slots.iter().map(|s| s.panel.wait().frames()).collect()
+    slots.iter().map(|s| s.wait.frames()).collect()
 }
 
 /// How late the audio of each synth is, by the routes that it stores.
@@ -59,7 +62,7 @@ fn delays(slot: &Slot) -> Vec<(RouteState, u32)> {
 
 /// Every sample arrives with the sample of the same moment of the song.
 fn assert_on_time(slots: &[Slot], from: usize, to: usize, start: usize) {
-    let (source, receiver) = (slots[from].panel.wait().frames(), slots[to].panel.wait().frames());
+    let (source, receiver) = (slots[from].wait.frames(), slots[to].wait.frames());
     for f in start as u64..slots[to].out.len() as u64 {
         let [audio, control] = slots[to].out[f as usize];
         let then = f + u64::from(source) - u64::from(receiver);
@@ -149,7 +152,9 @@ fn without_routes_nobody_waits() {
 #[test]
 fn a_synth_that_cannot_wait_is_late_as_before() {
     let studio = Studio::loopback();
-    let mut slots: Vec<_> = [WAITING, FORMAT, WAITING].map(|f| Slot::new(&studio, f)).into();
+    let mut slots: Vec<_> = (0..3).map(|_| Slot::new(&studio, FORMAT)).collect();
+    slots[0].wait = slots[0].panel.wait(&FORMAT);
+    slots[2].wait = slots[2].panel.wait(&FORMAT);
     connect(&slots, &[(0, 1), (1, 2)]);
     assert_eq!(waits(&slots), [0, 0, HOP]);
     play_wildly(&mut slots, &mut 0.0, 40_000, &mut Random(9));
@@ -193,11 +198,11 @@ fn a_source_that_is_always_late_is_waited_for_after_the_song() {
     assert!(state == RouteState::Live && delay > 0);
     render(&mut slots[1], 512, 0.0, false);
     settle(&slots);
-    let longer = slots[1].panel.wait().frames();
+    let longer = slots[1].wait.frames();
     assert!(longer >= HOP + delay && longer < HOP + delay + 128, "{longer}");
     run(&mut slots, true);
     assert_eq!(delays(&slots[1]), [(RouteState::Live, 0)]);
-    assert_eq!(slots[1].panel.wait().frames(), longer);
+    assert_eq!(slots[1].wait.frames(), longer);
 }
 
 #[test]
@@ -218,6 +223,22 @@ fn a_long_chain_ends_at_the_limit() {
     let chain: Vec<_> = (0..23).map(|i| (i, i + 1)).collect();
     let slots = studio(24, &chain);
     (0..6).for_each(|_| settle(&slots));
-    assert_eq!(slots[2].panel.wait().frames(), 2 * HOP);
-    assert_eq!(slots[23].panel.wait().frames(), MAX_WAIT);
+    assert_eq!(slots[2].wait.frames(), 2 * HOP);
+    assert_eq!(slots[23].wait.frames(), MAX_WAIT);
+}
+
+#[test]
+fn a_project_has_its_latency_before_the_other_synths_are_there() {
+    let slots = studio(2, &[(0, 1)]);
+    let saved: Vec<_> = slots.iter().map(|s| s.panel.save()).collect();
+    drop(slots);
+    let studio = Studio::loopback();
+    let receiver = waiting(Slot::restore(&studio, FORMAT, Some(&saved[1])));
+    assert_eq!(receiver.wait.frames(), HOP, "at once");
+    let source = waiting(Slot::restore(&studio, FORMAT, Some(&saved[0])));
+    let mut slots = [source, receiver];
+    settle(&slots);
+    assert_eq!(waits(&slots), [0, HOP]);
+    play_wildly(&mut slots, &mut 0.0, 20_000, &mut Random(2));
+    assert_eq!(delays(&slots[1]), [(RouteState::Live, 0)]);
 }
