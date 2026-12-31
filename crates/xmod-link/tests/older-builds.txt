@@ -1,0 +1,2 @@
+# Commits that `versions.sh` runs next to this one. Add the SDK's commit of every release of a synth.
+a8d512ac46409025d065975687ebffdd2ea953de The first synths with XMOD, before they waited for each other

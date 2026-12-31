@@ -22,7 +22,10 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 | `xmod/tests/no_alloc.rs` | Rendering allocates nothing |
 | `xmod/tests/broken.rs` | The conformance tests find every mistake they claim to find |
 | `xmod-link/tests/links.rs` | Lanes, versions side by side, folders that cannot be used, nothing left behind |
-| `xmod-link/tests/processes.rs` | Synths in separate processes: routing, a crash, a copy, the real folder |
+| `xmod-link/tests/processes.rs` | Synths in separate processes: exact audio, waits, a crash, a frozen host, a deleted folder, a copy, the real folder |
+| `xmod-link/src/frozen.rs` | The memory's layout and the texts are what installed synths expect. Fails if they change under the same `LAYOUT` |
+| `xmod-link/tests/versions.sh` | Builds of older commits, listed in `older-builds.txt`, next to this one. Needs the whole Git history |
+| `xmod-link/tests/full-disk.sh` | A full disk costs the connection, not the host. Linux only, needs the right to mount |
 | `xmod-link/tests/sandbox-macos.sh` | The same in macOS App Sandboxes. CI only |
 | `xmod-link/src/fuzz.rs` | A neighbour that writes nonsense into its memory does no harm |
 | `xmod-ui/tests/page.rs` | The page used with a mouse and a keyboard; its colours; one to ten synths |
@@ -46,6 +49,7 @@ Synths are released at different times, so an old one and a new one often run to
 
 - **Adding a field** to a card, route or edit: give it `#[serde(default)]`. Older synths ignore it. `LAYOUT` stays.
 - **A new unit, curve or kind of edit:** `LAYOUT` stays too. Older synths skip the port, route or edit that uses it.
+- **When a synth is released,** add the SDK commit it was built with to `older-builds.txt`. CI runs it next to every change.
 - **Anything else** in `memory.rs`, a new meaning of a field, or **another version of iceoryx2**: raise `LAYOUT` in
   `xmod-link/src/lib.rs`. The two kinds of synth then no longer connect, and the page says which one needs an update.
 - **The register** (`register.rs`: file names, locks and the JSON in them) never changes. It is how versions find each other.

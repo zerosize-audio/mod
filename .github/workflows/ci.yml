@@ -40,11 +40,30 @@ jobs:
           for job in "${jobs[@]}"; do wait "$job" || failed=1; done
           exit ${failed:-0}
         shell: bash
+      - name: Full disks
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p zerosize-xmod-link --example studio
+          crates/xmod-link/tests/full-disk.sh target/debug/examples/studio
       - name: macOS App Sandbox
         if: runner.os == 'macOS'
         run: |
           cargo build --locked -p zerosize-xmod-link --example studio
           crates/xmod-link/tests/sandbox-macos.sh target/debug/examples/studio
+
+  # Users do not update all their synths on one day.
+  versions:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: crates/xmod-link/tests/versions.sh
 
   lint:
     runs-on: ubuntu-latest

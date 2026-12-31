@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{Receiver, channel},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use common::*;
@@ -40,6 +40,11 @@ fn child() {
     let _second = is_default.then(|| Slot::new(&zerosize_xmod_link::studio(), FORMAT));
     let mut slot = Slot::restore(&studio, FORMAT, saved.as_deref());
     assert_eq!(slot.panel.problem(), None);
+    slot.wait = slot.panel.wait(&FORMAT);
+    // One clock for all processes, so that everybody knows what everybody else plays.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let start = now.as_millis() as u64 * 48 / 512 * 512;
+    let mut exact = 0;
     let (send, questions) = channel();
     std::thread::spawn(move || {
         std::io::stdin().lines().map_while(Result::ok).try_for_each(|line| send.send(line)).ok();
@@ -52,11 +57,19 @@ fn child() {
     loop {
         while started.elapsed().as_secs_f64() * 48_000.0 > song {
             slot.out.clear();
-            slot.render(512, Clock { song, playing: true, tempo: 120.0 });
+            let heard = start as f64 + song - f64::from(slot.wait.frames());
+            slot.synth.frame = heard as u64;
+            slot.render(512, Clock { song: heard, playing: true, tempo: 120.0 });
+            let id = slot.panel.id();
+            let delay = slot.panel.status().iter().find(|s| s.synth == id).map_or(0, |s| s.delay);
+            let first = heard as u64 - u64::from(delay);
+            let is_exact = (first..).zip(&slot.out).all(|(frame, out)| out[0] == noise(frame));
+            exact = if is_exact { exact + 1 } else { 0 };
             song += 512.0;
         }
         for question in questions.try_iter() {
-            println!("\n> {}", answer(&mut slot, &question));
+            let answer = if question == "exact" { (exact > 100).to_string() } else { answer(&mut slot, &question) };
+            println!("\n> {answer}");
         }
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -78,10 +91,16 @@ fn answer(slot: &mut Slot, question: &str) -> String {
             slot.synth.control = if value == "half" { |_| 0.5 } else { |_| 1.0 };
             "ok".into()
         }
+        ["outdated"] => panel.outdated().len().to_string(),
+        ["wait"] => slot.wait.frames().to_string(),
         ["connect", from, to] => {
             let from = Address { instance: id(from), port: "control".into() };
             let to = Address { instance: id(to), port: "control_in".into() };
             format!("{:?}", panel.connect(from, to, 0.5).is_ok())
+        }
+        ["listen", from] => {
+            let from = Address { instance: id(from), port: "audio".into() };
+            format!("{:?}", panel.connect(from, slot.port("audio_in"), 1.0).is_ok())
         }
         ["depth", to, depth] => {
             let mut route = panel.routes().into_iter().find(|r| r.to.instance == id(to)).unwrap();
@@ -107,7 +126,11 @@ impl Drop for Synth {
 
 impl Synth {
     fn start(folder: &Path, saved: Option<&str>) -> Self {
-        let mut command = Self::command();
+        Self::start_build(&std::env::current_exe().unwrap(), folder, saved)
+    }
+
+    fn start_build(program: &Path, folder: &Path, saved: Option<&str>) -> Self {
+        let mut command = Self::command(program);
         command.env("XMOD_FOLDER", folder);
         if let Some(saved) = saved {
             command.env("XMOD_SAVED", saved);
@@ -117,15 +140,15 @@ impl Synth {
 
     /// Uses `studio()`, as a plugin does, for a user with this home on a system with that shared folder.
     fn plugin(home: &Path, system: &Path) -> Self {
-        let mut command = Self::command();
+        let mut command = Self::command(&std::env::current_exe().unwrap());
         command.env("XMOD_FOLDER", DEFAULT);
         command.envs(["HOME", "LOCALAPPDATA"].map(|name| (name, home))).env_remove("XDG_DATA_HOME");
         command.envs(["TMPDIR", "ProgramData", "XDG_RUNTIME_DIR"].map(|name| (name, system)));
         Self::run(command)
     }
 
-    fn command() -> Command {
-        let mut command = Command::new(std::env::current_exe().unwrap());
+    fn command(program: &Path) -> Command {
+        let mut command = Command::new(program);
         command.args(["--exact", "child", "--ignored", "--nocapture"]);
         command
     }
@@ -244,4 +267,125 @@ fn plugins_find_each_other_by_themselves() {
     zoe.expect("synths", "2");
     let shared = std::fs::read_dir(system.join("Zerosize Audio")).unwrap().count();
     assert_eq!(shared, 2, "only those with other letters in their name use the system's folder");
+}
+
+#[test]
+fn audio_is_exact_and_on_time_between_processes() {
+    let folder = folder();
+    let [mut a, mut b, mut c] = [(); 3].map(|()| Synth::start(&folder, None));
+    let (id_a, id_b) = (a.ask("id"), b.ask("id"));
+    c.expect("synths", "3");
+    b.expect("synths", "3");
+    // A chain: each knows how long the one before waits.
+    assert_eq!(b.ask(&format!("listen {id_a}")), "true");
+    b.expect("wait", "704");
+    assert_eq!(c.ask(&format!("listen {id_b}")), "true");
+    c.expect("wait", "1408");
+    a.expect("wait", "0");
+    b.expect("exact", "true");
+    c.expect("exact", "true");
+}
+
+#[cfg(unix)]
+fn signal(synth: &Synth, name: &str) {
+    assert!(Command::new("kill").args([name, &synth.process.id().to_string()]).status().unwrap().success());
+}
+
+/// A host can hang, or be stopped in a debugger. It holds its place, but nobody waits for it.
+#[cfg(unix)]
+#[test]
+fn a_frozen_process_harms_nobody_and_comes_back() {
+    let folder = folder();
+    let [mut a, mut b] = [(); 2].map(|()| Synth::start(&folder, None));
+    let (id, target) = (a.ask("id"), b.ask("id"));
+    b.expect("synths", "2");
+    a.ask("send half");
+    b.ask(&format!("connect {id} {target}"));
+    b.expect("heard", "0.25");
+    signal(&a, "-STOP");
+    // A control stays where it was.
+    b.expect("states", "[Stopped]");
+    assert_eq!(b.ask("heard"), "0.25");
+    let mut late = Synth::start(&folder, None);
+    let at_late = late.ask("id");
+    late.expect("synths", "3");
+    b.ask("send half");
+    b.expect("synths", "3");
+    late.ask(&format!("connect {target} {at_late}"));
+    late.expect("heard", "0.25");
+    signal(&a, "-CONT");
+    b.expect("states", "[Live, Live]");
+    a.ask("send one");
+    b.expect("heard", "0.5");
+}
+
+/// A cleaner may delete our folder at any time. Those who run lose each other, those who start then do not.
+#[cfg(unix)]
+#[test]
+fn a_deleted_folder_only_costs_the_connection() {
+    let folder = folder();
+    let [mut a, mut b] = [(); 2].map(|()| Synth::start(&folder, None));
+    let (id, target) = (a.ask("id"), b.ask("id"));
+    b.expect("synths", "2");
+    a.ask("send half");
+    b.ask(&format!("connect {id} {target}"));
+    b.expect("heard", "0.25");
+    let saved = [&mut a, &mut b].map(|synth| synth.ask("save"));
+    std::fs::remove_dir_all(&folder).unwrap();
+    b.expect("synths", "1");
+    a.expect("synths", "1");
+    b.ask("routes");
+    drop((a, b));
+    let [mut a, mut b] = saved.each_ref().map(|saved| Synth::start(&folder, Some(saved)));
+    a.ask("send half");
+    b.expect("heard", "0.25");
+}
+
+/// Users do not update all their synths on one day. `versions.sh` builds this test from an older commit, and starts this.
+#[test]
+#[ignore = "started by versions.sh"]
+fn an_older_build_takes_part() {
+    let older = PathBuf::from(std::env::var_os("XMOD_OLDER").expect("the older test program"));
+    let layout: u32 = std::env::var("XMOD_OLDER_LAYOUT").unwrap().parse().unwrap();
+    let folder = folder();
+    let mut old = Synth::start_build(&older, &folder, None);
+    let mut new = Synth::start(&folder, None);
+    let (at_old, at_new) = (old.ask("id"), new.ask("id"));
+    if layout != zerosize_xmod_link::LAYOUT {
+        new.expect("outdated", "1");
+        assert_eq!((new.ask("synths"), old.ask("synths")), ("1".into(), "1".into()));
+        return;
+    }
+    for synth in [&mut old, &mut new] {
+        synth.expect("synths", "2");
+        synth.ask("send half");
+    }
+    // Each asks the other for a route by post, and sends.
+    assert_eq!(old.ask(&format!("connect {at_old} {at_new}")), "true");
+    assert_eq!(new.ask(&format!("connect {at_new} {at_old}")), "true");
+    for synth in [&mut old, &mut new] {
+        synth.expect("heard", "0.25");
+        synth.expect("states", "[Live, Live]");
+    }
+    // Each edits what the other keeps.
+    old.ask(&format!("depth {at_new} -1"));
+    new.expect("heard", "-0.5");
+    new.ask(&format!("depth {at_old} 1"));
+    old.expect("heard", "0.5");
+    // Each opens the other's project.
+    let saved = [old.ask("save"), new.ask("save")];
+    drop((old, new));
+    let mut new = Synth::start(&folder, Some(&saved[0]));
+    let mut old = Synth::start_build(&older, &folder, Some(&saved[1]));
+    assert_eq!((new.ask("id"), old.ask("id")), (at_old, at_new));
+    for (synth, heard) in [(&mut old, "-0.5"), (&mut new, "0.5")] {
+        synth.expect("synths", "2");
+        synth.expect("routes", "2");
+        synth.expect("states", "[Live, Live]");
+        assert_ne!(synth.ask("heard"), heard, "nobody sends half yet");
+    }
+    old.ask("send half");
+    new.ask("send half");
+    old.expect("heard", "-0.5");
+    new.expect("heard", "0.5");
 }

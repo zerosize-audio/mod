@@ -1,0 +1,9 @@
+256 chunks of 128, a value every 32
+128 pages of 4096, 128 posts of 1024, 256 states, keys ffffffff fffffffe
+hash a6a01f5460372005, short 60372005
+RawChunk 528: position 0 len 8 samples 16
+RawHead 48: start 0 end 8 stream 16 song 24 rate 32 trail 40 state 44
+BoardHead 32: revision 0 hash 8 len 16 states 20 posted 24
+Post 1064: number 0 to 8 session 24 len 32 text 40
+RawState 40: route 0 source 8 dest 24 state 28 delay 32 level 36
+4660 lane/00000000000000000000000000001234/00000000000000ab

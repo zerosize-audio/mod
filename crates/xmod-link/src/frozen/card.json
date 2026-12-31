@@ -1,0 +1,139 @@
+{
+  "id": "3c3d09c88e15b6f381ac9ae00d4255dc",
+  "name": "PROBE",
+  "synth": "PROBE",
+  "version": "1",
+  "sources": [
+    {
+      "id": "audio",
+      "group": "PROBE",
+      "name": "audio",
+      "rate": "Audio",
+      "bipolar": true
+    },
+    {
+      "id": "control",
+      "group": "PROBE",
+      "name": "control",
+      "rate": "Control",
+      "bipolar": true
+    },
+    {
+      "id": "xmod.audio",
+      "group": "SYNTH",
+      "name": "AUDIO",
+      "rate": "Audio",
+      "bipolar": true
+    },
+    {
+      "id": "xmod.level",
+      "group": "SYNTH",
+      "name": "LEVEL",
+      "rate": "Control",
+      "bipolar": false
+    },
+    {
+      "id": "xmod.gate",
+      "group": "SYNTH",
+      "name": "GATE",
+      "rate": "Control",
+      "bipolar": false
+    },
+    {
+      "id": "xmod.velocity",
+      "group": "SYNTH",
+      "name": "VELOCITY",
+      "rate": "Control",
+      "bipolar": false
+    },
+    {
+      "id": "xmod.note",
+      "group": "SYNTH",
+      "name": "NOTE",
+      "rate": "Control",
+      "bipolar": true
+    },
+    {
+      "id": "xmod.macro1",
+      "group": "SYNTH",
+      "name": "MACRO 1",
+      "rate": "Control",
+      "bipolar": false
+    },
+    {
+      "id": "xmod.macro2",
+      "group": "SYNTH",
+      "name": "MACRO 2",
+      "rate": "Control",
+      "bipolar": false
+    },
+    {
+      "id": "xmod.macro3",
+      "group": "SYNTH",
+      "name": "MACRO 3",
+      "rate": "Control",
+      "bipolar": false
+    },
+    {
+      "id": "xmod.macro4",
+      "group": "SYNTH",
+      "name": "MACRO 4",
+      "rate": "Control",
+      "bipolar": false
+    }
+  ],
+  "dests": [
+    {
+      "id": "audio_in",
+      "group": "PROBE",
+      "name": "audio_in",
+      "rate": "Audio",
+      "unit": "Sample",
+      "max_depth": 4.0
+    },
+    {
+      "id": "control_in",
+      "group": "PROBE",
+      "name": "control_in",
+      "rate": "Audio",
+      "unit": "Normalized",
+      "max_depth": 1.0
+    },
+    {
+      "id": "pitch",
+      "group": "PROBE",
+      "name": "pitch",
+      "rate": "Audio",
+      "unit": "Semitones",
+      "max_depth": 60.0
+    }
+  ],
+  "routes": [
+    {
+      "id": "21e03514ebe2d1b8",
+      "from": {
+        "instance": "ed1f1b615eeb0e3fdde76bc2b1c8a4b5",
+        "port": "control"
+      },
+      "to": {
+        "instance": "3c3d09c88e15b6f381ac9ae00d4255dc",
+        "port": "control_in"
+      },
+      "depth": 0.5,
+      "curve": {
+        "shape": "Linear",
+        "inverted": false
+      },
+      "muted": false
+    }
+  ],
+  "listens": [
+    [
+      "ed1f1b615eeb0e3fdde76bc2b1c8a4b5",
+      "control"
+    ]
+  ],
+  "lanes": [],
+  "lanes_full": false,
+  "mute_all": false
+}

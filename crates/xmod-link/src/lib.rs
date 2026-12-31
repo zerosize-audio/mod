@@ -12,6 +12,8 @@
 mod files;
 mod folder;
 #[cfg(test)]
+mod frozen;
+#[cfg(test)]
 mod fuzz;
 mod memory;
 mod register;

@@ -2,7 +2,7 @@
 //!
 //! Everything read here was written by another process, so nothing in it is trusted.
 
-use std::fmt::Debug;
+use std::{fmt::Debug, fs, io, path::Path};
 
 use iceoryx2::{
     node::Node,
@@ -14,7 +14,7 @@ use iceoryx2::{
     service::port_factory::blackboard::PortFactory,
 };
 use zerosize_xmod::{
-    InstanceId, Rate,
+    InstanceId, Rate, RouteId,
     link::{CHUNK, CHUNKS, Chunk, Head, LaneReader, LaneWriter, LinkError},
 };
 
@@ -28,25 +28,25 @@ const MAX_NODES: usize = 128;
 /// A plain copy of [`Chunk`].
 #[derive(Debug, Clone, Copy, ZeroCopySend)]
 #[repr(C)]
-struct RawChunk {
-    position: i64,
-    len: u32,
-    _pad: u32,
-    samples: [f32; CHUNK],
+pub(crate) struct RawChunk {
+    pub(crate) position: i64,
+    pub(crate) len: u32,
+    pub(crate) _pad: u32,
+    pub(crate) samples: [f32; CHUNK],
 }
 
 /// A plain copy of [`Head`].
 #[derive(Debug, Clone, Copy, ZeroCopySend)]
 #[repr(C)]
-struct RawHead {
-    start: i64,
-    end: i64,
-    stream: f64,
-    song: f64,
-    rate: f64,
-    trail: u32,
+pub(crate) struct RawHead {
+    pub(crate) start: i64,
+    pub(crate) end: i64,
+    pub(crate) stream: f64,
+    pub(crate) song: f64,
+    pub(crate) rate: f64,
+    pub(crate) trail: u32,
     /// 0 before the first block, 1 while the song stands, 2 while it plays.
-    state: u32,
+    pub(crate) state: u32,
 }
 
 /// Bytes in a page of text.
@@ -133,11 +133,36 @@ type Entry<T> = EntryHandle<Files, u32, T>;
 type EntryMut<T> = EntryHandleMut<Files, u32, T>;
 type Service = PortFactory<Files, u32>;
 
-fn name(kind: &str, id: InstanceId, serial: u64) -> Result<ServiceName, LinkError> {
+pub(crate) fn name(kind: &str, id: InstanceId, serial: u64) -> Result<ServiceName, LinkError> {
     ServiceName::new(&format!("{kind}/{id}/{serial:016x}")).map_err(error)
 }
 
+/// More than a board takes, with all that belongs to it.
+const BOARD_SPACE: usize = 2 << 20;
+/// More than a lane takes.
+const LANE_SPACE: usize = 512 << 10;
+/// More than a new reader takes in the files of others.
+const READER_SPACE: usize = 64 << 10;
+
+/// Fails if the disk is full. Without this, the first write to memory that has no place on the disk would end the host.
+fn reserve(node: &Node<Files>, bytes: usize) -> Result<(), LinkError> {
+    let folder = Path::new(std::str::from_utf8(node.config().global.root_path().as_bytes())?);
+    let file = folder.join(format!("space_{}", RouteId::random()));
+    let written = fs::write(&file, vec![0x5A; bytes]);
+    let removed = fs::remove_file(&file);
+    written.and(removed).map_err(|e: io::Error| format!("no space for shared memory: {e}").into())
+}
+
+/// Memory keeps two copies of each value. Writes both now, so that no later write needs new space on the disk.
+fn settle<T: Copy + ZeroCopySend>(entry: EntryMut<T>, value: T) -> EntryMut<T> {
+    for _ in 0..2 {
+        entry.update_with_copy(value);
+    }
+    entry
+}
+
 fn open(node: &Node<Files>, name: &ServiceName) -> Result<(Service, Reader<Files, u32>), LinkError> {
+    reserve(node, READER_SPACE)?;
     let service = node.service_builder(name).blackboard_opener::<u32>().open().map_err(error)?;
     let reader = service.reader_builder().create().map_err(error)?;
     Ok((service, reader))
@@ -151,8 +176,8 @@ fn entry_mut<T: Copy + ZeroCopySend>(writer: &Writer<Files, u32>, key: u32) -> R
     writer.entry::<T>(&key).map_err(error)
 }
 
-const HEAD: u32 = u32::MAX;
-const STATE: u32 = u32::MAX - 1;
+pub(crate) const HEAD: u32 = u32::MAX;
+pub(crate) const STATE: u32 = u32::MAX - 1;
 
 /// Writes a lane. The fields before `service` go first when it is dropped.
 pub(crate) struct Lane {
@@ -167,6 +192,7 @@ impl Lane {
         let empty = RawChunk { position: i64::MIN, len: 0, _pad: 0, samples: [0.0; CHUNK] };
         let head = RawHead { start: 0, end: 0, stream: 0.0, song: 0.0, rate: 0.0, trail: 0, state: 0 };
         let name = name("lane", id, serial)?;
+        reserve(node, LANE_SPACE)?;
         let mut creator = node.service_builder(&name).blackboard_creator::<u32>();
         creator = creator.max_readers(MAX_READERS).max_nodes(MAX_NODES).add::<RawHead>(HEAD, head);
         for slot in 0..CHUNKS as u32 {
@@ -174,8 +200,9 @@ impl Lane {
         }
         let service = creator.create().map_err(error)?;
         let writer = service.writer_builder().create().map_err(error)?;
-        let ring = (0..CHUNKS as u32).map(|slot| entry_mut(&writer, slot)).collect::<Result<_, _>>()?;
-        Ok(Self { ring, head: entry_mut(&writer, HEAD)?, _writer: writer, _service: service })
+        let ring = (0..CHUNKS as u32).map(|slot| Ok(settle(entry_mut(&writer, slot)?, empty)));
+        let ring = ring.collect::<Result<_, LinkError>>()?;
+        Ok(Self { ring, head: settle(entry_mut(&writer, HEAD)?, head), _writer: writer, _service: service })
     }
 }
 
@@ -240,6 +267,7 @@ impl Board {
         let head = BoardHead { revision: 0, hash: 0, len: 0, states: 0, posted: 0 };
         let post = Post { number: 0, to: [0; 2], session: 0, len: 0, text: [0; POST] };
         let name = name("board", id, session)?;
+        reserve(node, BOARD_SPACE)?;
         let mut creator = node.service_builder(&name).blackboard_creator::<u32>();
         creator = creator.max_readers(MAX_READERS).max_nodes(MAX_NODES).add::<BoardHead>(HEAD, head);
         creator = creator.add::<States>(STATE, States([RawState::default(); STATES]));
@@ -253,10 +281,14 @@ impl Board {
         let writer = service.writer_builder().create().map_err(error)?;
         Ok(Self {
             head,
-            head_entry: entry_mut(&writer, HEAD)?,
-            states: entry_mut(&writer, STATE)?,
-            pages: (0..PAGES).map(|key| entry_mut(&writer, key)).collect::<Result<_, _>>()?,
-            posts: (PAGES..PAGES + POSTS).map(|key| entry_mut(&writer, key)).collect::<Result<_, _>>()?,
+            head_entry: settle(entry_mut(&writer, HEAD)?, head),
+            states: settle(entry_mut(&writer, STATE)?, States([RawState::default(); STATES])),
+            pages: (0..PAGES)
+                .map(|key| Ok(settle(entry_mut(&writer, key)?, Page([0; PAGE]))))
+                .collect::<Result<_, LinkError>>()?,
+            posts: (PAGES..PAGES + POSTS)
+                .map(|key| Ok(settle(entry_mut(&writer, key)?, post)))
+                .collect::<Result<_, LinkError>>()?,
             _writer: writer,
             _service: service,
         })

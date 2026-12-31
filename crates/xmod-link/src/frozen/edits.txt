@@ -1,0 +1,4 @@
+{"Put":{"id":"21e03514ebe2d1b8","from":{"instance":"ed1f1b615eeb0e3fdde76bc2b1c8a4b5","port":"control"},"to":{"instance":"3c3d09c88e15b6f381ac9ae00d4255dc","port":"control_in"},"depth":0.5,"curve":{"shape":"Linear","inverted":false},"muted":false}}
+{"Remove":"21e03514ebe2d1b8"}
+{"Rename":"Bass"}
+{"MuteAll":true}

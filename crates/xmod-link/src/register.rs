@@ -26,11 +26,11 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    fn file(&self) -> String {
+    pub(crate) fn file(&self) -> String {
         format!("{}.{:016x}.{}.json", self.id, self.session, self.layout)
     }
 
-    fn parse(file: &str) -> Option<Self> {
+    pub(crate) fn parse(file: &str) -> Option<Self> {
         let mut parts = file.strip_suffix(".json")?.split('.');
         let entry = Self {
             id: parts.next()?.parse().ok()?,
