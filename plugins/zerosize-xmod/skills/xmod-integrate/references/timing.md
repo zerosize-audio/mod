@@ -43,13 +43,13 @@ fn process<S: Modulate>(
 }
 ```
 
-`Later` holds events back until they are due, and `LateInput` delays an audio input:
+`Later` holds events back until they are due, `LateValue` does it for the macros, and `LateInput` for an audio input:
 
 ```rust
-use zerosize_xmod::{LateInput, Later};
+use zerosize_xmod::{LateInput, LateValue, Later};
 
 // Made once, before audio starts.
-let (mut events, mut input) = (Later::new(1024), LateInput::new());
+let (mut events, mut macros, mut input) = (Later::new(1024), LateValue::new(), LateInput::new());
 # let (wait, buffer, now) = (704, 512, 0u64);
 // `now` counts the host's frames. Take all events of the buffer first ...
 events.push(now + 100 + u64::from(wait), [0x90, 60, 100]).ok();
@@ -58,6 +58,8 @@ while let Some((due, message)) = events.pop_before(now + buffer) {
     let offset = due.saturating_sub(now);
 #   let _ = (offset, message);
 }
+let macros = macros.next(now, [0.0f32; 4], wait);
+// For every frame:
 let late = input.next([0.5, 0.5], wait);
 ```
 

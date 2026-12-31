@@ -48,4 +48,4 @@ pub use panel::{ConnectError, MAX_LANES, MAX_ROUTES, Panel, RouteStatus, Studio,
 pub use plan::RouteState;
 pub use port::{DestInfo, Fold, Modulate, PortId, Ports, Rate, Scope, Share, SourceInfo, Unit, Voice};
 pub use route::{Address, Card, DestCard, Edit, InstanceId, Route, RouteId, SourceCard};
-pub use wait::{LateInput, Later, MAX_WAIT, Wait};
+pub use wait::{LateInput, LateValue, Later, MAX_WAIT, Wait};

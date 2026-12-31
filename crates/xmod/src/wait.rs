@@ -131,9 +131,51 @@ impl<T> Later<T> {
         if self.events.front()?.0 < end { self.events.pop_front() } else { None }
     }
 
+    /// Whether nothing waits.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
     /// Forgets everything.
     pub fn clear(&mut self) {
         self.events.clear();
+    }
+}
+
+/// Delays a value that the plugin reads once per buffer, such as the macros, by the wait.
+///
+/// Neither locks nor allocates after [`new`](Self::new).
+#[derive(Debug)]
+pub struct LateValue<T> {
+    changes: Later<T>,
+    newest: Option<T>,
+    now: Option<T>,
+}
+
+impl<T> Default for LateValue<T> {
+    fn default() -> Self {
+        Self { changes: Later::new(1024), newest: None, now: None }
+    }
+}
+
+impl<T: Copy + PartialEq> LateValue<T> {
+    /// Remembers up to 1024 changes. If there are more, some in between are left out.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Takes the value for host frame `frame`, where a buffer starts, and returns the one that is due there.
+    pub fn next(&mut self, frame: u64, value: T, wait: u32) -> T {
+        if self.newest != Some(value) && self.changes.push(frame + u64::from(wait), value).is_ok() {
+            self.newest = Some(value);
+        }
+        while let Some((_, due)) = self.changes.pop_before(frame + 1) {
+            self.now = Some(due);
+        }
+        // The first one has nothing before it.
+        *self.now.get_or_insert(value)
     }
 }
 
@@ -176,6 +218,25 @@ impl LateInput {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_value_comes_late() {
+        let mut late = super::LateValue::new();
+        assert_eq!(late.next(0, 1, 0), 1);
+        assert_eq!(late.next(64, 2, 0), 2, "at once without a wait");
+        let heard: Vec<_> = (2..7).map(|i| late.next(i * 64, i + 1, 128)).collect();
+        assert_eq!(heard, [2, 2, 3, 4, 5]);
+        // A shorter wait does not bring the order out of step.
+        assert_eq!(late.next(448, 9, 0), 6);
+        assert_eq!(late.next(512, 9, 0), 9);
+        let mut full = super::LateValue::new();
+        for i in 0..5_000 {
+            full.next(i, i, 6_000);
+        }
+        assert_eq!(full.next(20_000, 4_999, 6_000), 1_023);
+        full.next(20_064, 4_999, 6_000);
+        assert_eq!(full.next(30_000, 4_999, 6_000), 4_999, "the last one is never lost");
+    }
+
     use super::*;
 
     #[test]
