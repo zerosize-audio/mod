@@ -297,3 +297,18 @@ fn a_bounce_does_not_hang_on_a_source_that_stops() {
     // Audio and control are waited for once each.
     assert!(time < Duration::from_secs(3), "{time:?}");
 }
+
+#[test]
+fn a_loop_does_not_stall_a_bounce() {
+    // Each hears the other, so each could wait for what the other has yet to render.
+    let mut slots = studio(2, &[(0, 1), (1, 0)]);
+    for slot in &mut slots {
+        slot.engine.set_offline(true);
+    }
+    let began = Instant::now();
+    play_wildly(&mut slots, &mut 0.0, 60_000, &mut Random(5));
+    assert!(began.elapsed() < Duration::from_secs(3), "{:?}", began.elapsed());
+    for slot in &slots {
+        assert_eq!(delays(slot)[0].0, RouteState::Live);
+    }
+}
