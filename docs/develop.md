@@ -57,7 +57,8 @@ Synths are released at different times, so an old one and a new one often run to
 
 ## Rules
 
-- `Engine::render` never waits, allocates or calls the system. All of that belongs to the panel's thread.
+- `Engine::render` never allocates, and waits only in a bounce (`set_offline`). Everything else that takes time belongs
+  to the panel's thread.
 - `zerosize-xmod` depends on no plugin framework and no shared memory. Only `zerosize-xmod-link` knows iceoryx2.
 - `zerosize-xmod-ui` names no colour of its own.
 - No firmware, ROMs or data made from them in this repository.
