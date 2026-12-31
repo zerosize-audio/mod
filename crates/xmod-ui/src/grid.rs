@@ -106,7 +106,7 @@ impl Xmod {
             (forward, x + width + 35.0, Some(first + 1).filter(|f| f + VIEW <= count)),
         ] {
             let hit = Rect::from_center_size(pos2(x, y), vec2(22.0, 20.0));
-            let button = ui.interact(hit, ui.id().with(("xmod-page", axis, icon as usize)), Sense::click());
+            let button = ui.interact(hit, ui.scope_id().with(("xmod-page", axis, icon as usize)), Sense::click());
             let color = match target {
                 None => skin.ink_off(),
                 Some(_) if button.hovered() => skin.ink,
@@ -162,7 +162,7 @@ impl Xmod {
     /// A double click on a synth's name renames it. `true` while it is typed.
     fn rename(&self, ui: &mut Ui, row: Rect, id: InstanceId, name: &str) -> bool {
         let place = Rect::from_min_size(row.min + vec2(0.0, 5.0), vec2(NAMES_W - 12.0, ROW_H - 10.0));
-        let label = ui.interact(place, ui.id().with(("xmod-name", id.0)), Sense::click());
+        let label = ui.interact(place, ui.scope_id().with(("xmod-name", id.0)), Sense::click());
         let key: Id = label.id.with("typed");
         if label.double_clicked() {
             entry::open(ui.ctx(), key, name.to_owned());
@@ -182,7 +182,7 @@ impl Xmod {
         let skin = Skin::current(ui.ctx());
         let (from, to) = cell;
         let routes: Vec<&Route> = studio.in_cell(cell).collect();
-        let id = ui.id().with(("xmod-cell", from.0, to.0));
+        let id = ui.scope_id().with(("xmod-cell", from.0, to.0));
         let hit = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         if hit.clicked() {
             self.selected = Some(cell);

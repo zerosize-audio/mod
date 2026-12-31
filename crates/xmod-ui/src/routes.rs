@@ -77,7 +77,7 @@ impl Xmod {
 
     fn route(&mut self, ui: &mut Ui, row: Rect, route: &Route, studio: &Studio) {
         let skin = Skin::current(ui.ctx());
-        let id = ui.id().with(("xmod-route", route.id.0));
+        let id = ui.scope_id().with(("xmod-route", route.id.0));
         let (from, to) = (studio.card(route.from.instance), studio.card(route.to.instance));
         let mut new = route.clone();
         let mut x = row.left() + PAD;

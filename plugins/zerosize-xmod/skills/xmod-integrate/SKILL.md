@@ -68,7 +68,7 @@ find signals that exist only in the machine's memory.
    zerosize-xmod-ui = { git = "https://github.com/zerosize-audio/mod.git", branch = "main" }  # only with zerosize-ui
    ```
 
-   The build needs Rust 1.89 and **libclang** (`libclang-dev` on Debian; add it to CI). If `zerosize-ui` is locked at an
+   The build needs Rust 1.95 and **libclang** (`libclang-dev` on Debian; add it to CI). If `zerosize-ui` is locked at an
    older commit, run `cargo update -p zerosize-ui`.
    Do not build with `panic = "abort"`: the SDK catches a panic of its shared memory library, which would end the host then.
 2. `ports!` and `Modulate`, as in [references/native.md](references/native.md).

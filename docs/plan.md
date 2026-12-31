@@ -26,7 +26,7 @@ design. The link crate has a sandbox test of its own now, so the spike's CI runs
 
 | # | Task | Done when |
 |---|---|---|
-| 1.1 | Workspace, CI on macOS, Windows and Linux, Rust 1.89 | CI is green |
+| 1.1 | Workspace, CI on macOS, Windows and Linux, Rust 1.95 | CI is green |
 | 1.2 | `ports!`, `Modulate`, `Share`, infos, units | Forgetting a port or a voice field fails to compile (compile-fail tests) |
 | 1.3 | Route maths: depth, curves, clamp, glides, soft limiter, MUTE ALL | Unit tests, including non-finite input |
 | 1.4 | `Engine`: folding, `glide_ms`, resampling to the engine's rate, sources made from output and MIDI | No allocation or lock while rendering, checked by a test allocator |
