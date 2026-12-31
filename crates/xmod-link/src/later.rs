@@ -36,6 +36,7 @@ fn open(folder: &std::path::Path) -> Shared {
 /// On Windows, a copy of iceoryx2 maps at most 1024 files. The two large tests share one, so they take turns.
 static LARGE: Mutex<()> = Mutex::new(());
 
+#[track_caller]
 fn wait(mut until: impl FnMut() -> bool) {
     for _ in 0..1000 {
         if until() {
@@ -219,18 +220,21 @@ fn a_card_of_the_full_size_arrives_and_a_longer_one_is_refused() {
 /// Hundreds of synths must not use up the files that the host may open.
 #[test]
 fn a_large_song_keeps_few_files_open() {
+    // Real plugins have a copy of iceoryx2 each, and with it a limit each.
+    const EACH: usize = if cfg!(windows) { 5 } else { 12 };
+    const ALL: usize = 4 * EACH;
     let _large = LARGE.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = folder();
     let links: Vec<_> = (0..4).map(|_| std::sync::Arc::new(open(&folder))).collect();
     let studios: Vec<_> = links.iter().map(|link| Studio::shared(link.clone())).collect();
-    let slots: Vec<_> = studios.iter().flat_map(|s| (0..12).map(move |_| Slot::new(s, FORMAT))).collect();
-    wait(|| slots.iter().all(|s| s.panel.instances().len() == 48));
-    for (a, b) in slots.iter().zip(slots.iter().cycle().skip(13)) {
+    let slots: Vec<_> = studios.iter().flat_map(|s| (0..EACH).map(move |_| Slot::new(s, FORMAT))).collect();
+    wait(|| slots.iter().all(|s| s.panel.instances().len() == ALL));
+    for (a, b) in slots.iter().zip(slots.iter().cycle().skip(EACH + 1)) {
         a.panel.connect(a.port("audio"), b.port("audio_in"), 1.0).unwrap();
     }
-    wait(|| slots[0].panel.routes().len() == 48 && links.iter().all(|l| l.status().len() == 48));
+    wait(|| slots[0].panel.routes().len() == ALL && links.iter().all(|l| l.status().len() == ALL));
     let names: Vec<_> = slots[0].panel.instances().iter().map(|c| c.name.clone()).collect();
-    assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), 48, "{names:?}");
+    assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), ALL, "{names:?}");
     #[cfg(target_os = "linux")]
     {
         let folder = std::fs::canonicalize(&folder).unwrap();
@@ -239,7 +243,7 @@ fn a_large_song_keeps_few_files_open() {
             files.filter(|f| std::fs::read_link(f.path()).is_ok_and(|p| p.starts_with(&folder))).count()
         };
         // A lock for each synth, and a few files for each library. The synths' threads open others for moments.
-        wait(|| open() <= 48 + 4 * 4);
+        wait(|| open() <= ALL + 4 * 4);
     }
     // Not even one of the synths is called outdated.
     assert!(links.iter().all(|l| l.outdated().is_empty()));

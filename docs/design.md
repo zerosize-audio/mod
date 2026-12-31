@@ -349,8 +349,9 @@ I searched crates.io with 13 queries (170 related crates) and looked closer at t
 - **Few open files.** iceoryx2 keeps three files open for every board and lane, in every plugin library that reads it: 50 synths from
   five libraries had 820, and some systems allow a program only 256. Ours are closed once they are mapped, so what stays open is
   one lock per synth and four files per library: 65 for the same 50 synths.
-- **On Windows, iceoryx2 maps at most 1,024 files for each plugin library.** A board or lane takes three, so a kind of synth can read
-  about 340 of them in one host: 40 synths and 300 routes. Beyond that, a route waits.
+- **On Windows, iceoryx2 maps at most 1,024 files for each plugin library.** A board or lane takes up to four, so all
+  instances of one plugin in a host can use about 250 of them together, for example 40 synths and 200 routes. Beyond that, a
+  route waits.
 - **Many edits at once arrive.** A synth sends at most 32 at a time, and a board keeps the last 128. Only a receiver whose host
   hangs meanwhile can miss some, and then the page shows that nothing has changed.
 - **A background thread per instance** creates, finds and opens lanes. The audio and worker threads only read and write
