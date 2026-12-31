@@ -1,19 +1,37 @@
 #!/bin/bash
-# Runs builds of older commits next to this one: `tests/older-builds.txt` names them.
-# Usage: crates/xmod-link/tests/versions.sh, with a clone that has the whole history.
+# Runs other builds next to this one: older commits, named in `tests/older-builds.txt`, and this commit as other compilers
+# build it. Two synths are hardly ever made by the same one.
+# Usage: crates/xmod-link/tests/versions.sh, with a clone that has the whole history, and Rust 1.89 installed.
 set -eu
 cd "$(dirname "$0")/../../.."
 work=$(mktemp -d)
 trap 'git worktree remove --force "$work/older" 2>/dev/null || true; rm -rf "$work"' EXIT
 
+# Prints the program of the test `processes`, built in this folder. Further arguments go to cargo.
+build() {
+  (cd "$1" && shift && cargo "$@" test --locked -p zerosize-xmod-link --test processes --no-run --message-format=json) |
+    sed -n 's/.*"executable":"\([^"]*processes[^"]*\)".*/\1/p' | tail -1
+}
+meet() { # program, its source
+  layout=$(sed -n 's/^pub const LAYOUT: u32 = \([0-9]*\);/\1/p' "$2/crates/xmod-link/src/lib.rs")
+  XMOD_OLDER=$1 XMOD_OLDER_LAYOUT=$layout \
+    cargo test --locked -p zerosize-xmod-link --test processes -- --exact an_older_build_takes_part --ignored
+}
+
 while read -r commit about; do
   case $commit in ''|'#'*) continue ;; esac
   echo "== $commit $about"
   git worktree add -q --detach "$work/older" "$commit"
-  layout=$(sed -n 's/^pub const LAYOUT: u32 = \([0-9]*\);/\1/p' "$work/older/crates/xmod-link/src/lib.rs")
-  older=$(cd "$work/older" && CARGO_TARGET_DIR="$work/target" cargo test --locked -p zerosize-xmod-link --test processes --no-run \
-    --message-format=json | sed -n 's/.*"executable":"\([^"]*processes[^"]*\)".*/\1/p' | tail -1)
-  XMOD_OLDER=$older XMOD_OLDER_LAYOUT=$layout \
-    cargo test --locked -p zerosize-xmod-link --test processes -- --exact an_older_build_takes_part --ignored
+  meet "$(CARGO_TARGET_DIR="$work/target" build "$work/older")" "$work/older"
   git worktree remove --force "$work/older"
 done < crates/xmod-link/tests/older-builds.txt
+rm -rf "$work/target"
+
+echo "== this commit, by an older compiler"
+meet "$(CARGO_TARGET_DIR="$work/target" build . +1.89)" .
+rm -rf "$work/target"
+
+# Rust may order the fields of a struct as it likes, unless we tell it not to. Here it does so at random.
+echo "== this commit, optimized, with its structs in another order"
+export RUSTC_BOOTSTRAP=1
+meet "$(CARGO_TARGET_DIR="$work/target" RUSTFLAGS="-Zrandomize-layout -Copt-level=3" build .)" .

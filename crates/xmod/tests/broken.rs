@@ -157,7 +157,7 @@ fn a_changed_sound_is_found() {
 /// Its declarations are wrong in every way there is.
 struct Muddled;
 
-ports! { enum Out { Shouting, Reserved, NoReason, Nameless, Glide } }
+ports! { enum Out { Shouting, Reserved, NoReason, Nameless, Glide, Endless, Wordy } }
 ports! { enum In { Twice, Again, Nameless, Depth } }
 
 impl Modulate for Muddled {
@@ -171,6 +171,8 @@ impl Modulate for Muddled {
             Out::NoReason => return Share::NotShared { id: PortId("secret"), why: " " },
             Out::Nameless => ("nameless_out", "", 0.0),
             Out::Glide => ("glide", "GLIDE", f32::NAN),
+            Out::Endless => ("an_id_that_is_so_long_that_a_route_with_two_of_them_leaves_no_room_for_more", "LFO", 0.0),
+            Out::Wordy => ("wordy", "A NAME THAT IS LONGER THAN THE FORTY LETTERS THAT OTHERS SEE", 0.0),
         };
         let (rate, scope, fold) = (Rate::Control, Scope::Global, Fold::Newest);
         let id = PortId(id);
@@ -213,6 +215,8 @@ fn every_wrong_declaration_is_found() {
         "depth: an exemption needs a port and a reason",
         "the synth is silent while keys 48, 55 and 64 are held",
         "glide: publishes values that are not numbers",
+        "an_id_that_is_so_long_that_a_route_with_two_of_them_leaves_no_room_for_more: an id has at most 64 letters",
+        "wordy: others see its name or group cut to 40 plain letters",
     ] {
         assert!(problems.contains(&format!("- {expected}")), "no {expected:?} in\n{problems}");
     }
@@ -246,4 +250,66 @@ fn the_shares_of_several_tests_find_everything_together() {
     // The level is the first destination.
     assert!(check(0).unwrap_err().to_string().contains("level: is declared as a destination"));
     assert_eq!(check(1), Ok(()));
+}
+
+/// More ports than fit on a card.
+struct Crowd;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct Many(usize);
+
+impl Ports for Many {
+    #[allow(clippy::large_stack_arrays)]
+    const ALL: &'static [Self] = &{
+        let mut all = [Self(0); 4000];
+        let mut i = 0;
+        while i < all.len() {
+            all[i] = Self(i);
+            i += 1;
+        }
+        all
+    };
+
+    fn index(self) -> usize {
+        self.0
+    }
+}
+
+ports! { enum Nothing {} }
+
+impl Modulate for Crowd {
+    type Source = Many;
+    type Dest = Nothing;
+
+    fn source(source: Many) -> Share<SourceInfo> {
+        static IDS: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| (0..4000).map(|i| format!("a_source_with_a_long_id_{i}")).collect());
+        Share::Shared(SourceInfo {
+            id: PortId(&IDS[source.0]),
+            group: "OUT",
+            name: "OUT",
+            rate: Rate::Control,
+            scope: Scope::Global,
+            fold: Fold::Newest,
+            glide_ms: 0.0,
+            bipolar: true,
+        })
+    }
+
+    fn dest(dest: Nothing) -> Share<DestInfo> {
+        match dest {}
+    }
+
+    fn inventory(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn render(&mut self, _: &mut ModBlock<'_, Self>, _: [&mut [f32]; 2]) {}
+}
+
+#[test]
+fn too_many_ports_are_found() {
+    let check = Conformance::new(|| Crowd, |_, _, _| ()).length(64, 64).share(1, 2);
+    let problems = check.check().unwrap_err().0;
+    assert!(problems.iter().any(|p| p.starts_with("the ports and 256 routes take ")), "{:?}", &problems[..3]);
 }

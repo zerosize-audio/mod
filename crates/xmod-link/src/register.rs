@@ -4,6 +4,7 @@
 //! `<id>.<session>.<layout>.json`, which says who it is. The system drops the lock when a process ends, however it ends.
 
 use std::{
+    collections::HashMap,
     fs::{self, File, TryLockError},
     io,
     path::{Path, PathBuf},
@@ -11,7 +12,10 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use zerosize_xmod::{InstanceId, link::Outdated};
+use zerosize_xmod::{
+    InstanceId,
+    link::{Outdated, plain_name},
+};
 
 /// Another process holds the register only for moments. This long means something is wrong.
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -148,13 +152,23 @@ impl Register {
         Ok(found)
     }
 
-    /// Those that were built with another layout.
-    pub(crate) fn outdated(&self, layout: u32) -> Vec<Outdated> {
-        let others = self.entries().into_iter().filter(|e| e.layout != layout);
-        let mut all: Vec<Outdated> = others
+    /// Those that cannot be reached: `strange` ones, and all with other layouts only. A synth may be there with several
+    /// layouts, so that older ones can still reach it.
+    pub(crate) fn outdated(&self, layout: u32, entries: &[Entry], strange: &[Entry]) -> Vec<Outdated> {
+        let mut found = HashMap::new();
+        for entry in entries.iter().filter(|e| e.layout != layout) {
+            if !entries.iter().any(|e| e.id == entry.id && e.layout == layout) {
+                let newest = found.entry(entry.id).or_insert(entry);
+                *newest = if entry.layout > newest.layout { entry } else { newest };
+            }
+        }
+        found.extend(strange.iter().map(|e| (e.id, e)));
+        let mut all: Vec<Outdated> = found
+            .into_values()
             .filter_map(|e| {
                 let text = fs::read(self.0.join(e.file())).ok()?;
                 let Who { name, synth, version } = serde_json::from_slice(&text).ok()?;
+                let [name, synth, version] = [name, synth, version].map(|text| plain_name(&text));
                 Some(Outdated { name, synth, version, is_older: e.layout < layout })
             })
             .collect();

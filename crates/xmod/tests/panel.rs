@@ -616,3 +616,41 @@ fn no_panic_in_the_link_leaves_a_route_silent() {
         }
     }
 }
+
+/// A project as the first synths saved it. It opens for ever.
+#[test]
+fn the_first_saved_projects_still_open() {
+    const SAVED: &str = r#"{"format":1,"id":"000000000000000000000000000000aa","name":"Bass","routes":[{"id":"21e03514ebe2d1b8",
+        "from":{"instance":"000000000000000000000000000000bb","port":"control"},
+        "to":{"instance":"000000000000000000000000000000aa","port":"control_in"},
+        "depth":0.5,"curve":{"shape":"Squared","inverted":true},"muted":true}]}"#;
+    let slot = Slot::restore(&Studio::loopback(), FORMAT, Some(SAVED));
+    assert_eq!((slot.panel.id(), slot.panel.name().as_str()), (InstanceId(0xAA), "Bass"));
+    let [route] = &slot.panel.routes()[..] else { panic!() };
+    assert_eq!((route.id, route.from.instance), (RouteId(0x21e0_3514_ebe2_d1b8), InstanceId(0xBB)));
+    assert_eq!((route.depth, route.curve, route.muted), (0.5, Curve { shape: Shape::Squared, inverted: true }, true));
+    let plain = |text: &str| text.replace(['\n', ' '], "");
+    assert_eq!(plain(&slot.panel.save()), plain(SAVED));
+}
+
+/// An older plugin opens a newer project, is copied, goes back, and saves it. The newer one finds all of it again.
+#[test]
+fn an_older_synth_keeps_what_it_does_not_understand() {
+    let (studio, slots) = studio(1);
+    let id = slots[0].panel.id();
+    let odd = |id| {
+        format!(
+            r#"{{"by":["new"],"from":{{"instance":"{id}","port":"lfo"}},"id":"{:016x}","to":{{"instance":"{id}","port":"pitch"}}}}"#,
+            7
+        )
+    };
+    let saved = format!(r#"{{"format":1,"id":"{id}","name":"X","routes":[{}],"scenes":[1,2]}}"#, odd(id));
+    assert!(slots[0].panel.restore(&saved));
+    assert_eq!(slots[0].panel.routes(), []);
+    let again = slots[0].panel.save();
+    assert_eq!(again, saved);
+    let copy = Slot::restore(&studio, FORMAT, Some(&again));
+    let copied = copy.panel.save();
+    assert!(copied.contains(r#""scenes":[1,2]"#) && copied.contains(r#""by":["new"]"#), "{copied}");
+    assert!(!copied.contains(&id.to_string()), "{copied}");
+}

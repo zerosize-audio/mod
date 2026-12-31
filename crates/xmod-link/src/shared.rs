@@ -1,7 +1,7 @@
 //! The link itself.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fmt,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path as FilePath,
@@ -22,7 +22,7 @@ use zerosize_xmod::{
 use crate::{
     files::Files,
     folder::check,
-    memory::{Board, Lane, OpenBoard, OpenLane, RawState, join, short, split},
+    memory::{Board, Lane, OpenBoard, OpenLane, POSTS, RawState, join, short, split},
     register::{Entry, Place, Register},
 };
 
@@ -30,8 +30,15 @@ use crate::{
 const LOOK: Duration = Duration::from_millis(100);
 /// How often to look for synths that died.
 const CLEAN: Duration = Duration::from_millis(1000);
+/// A synth that nobody understands after this long is shown as one that cannot be reached.
+const STRANGE: Duration = Duration::from_secs(3);
+/// How long to wait before trying again what has failed. Each try writes to the disk.
+const AGAIN: Duration = Duration::from_millis(500);
 /// How often to try to free what a dead synth has left behind.
 const TRIES: u32 = 5;
+/// Edits that a synth sends at once. A board holds four times as many, and the others look as often as we do: none of
+/// them misses one.
+const AT_ONCE: usize = POSTS as usize / 4;
 
 /// An instance that lives in this copy of the library.
 struct Member {
@@ -41,6 +48,8 @@ struct Member {
     announced: String,
     /// Edits from other members.
     inbox: Vec<Edit>,
+    /// Edits for synths elsewhere that have not been sent yet.
+    outbox: VecDeque<(InstanceId, u64, Vec<u8>)>,
     /// Edits already read from each other board.
     seen: HashMap<Entry, u64>,
     status: Vec<RouteStatus>,
@@ -59,6 +68,10 @@ struct State {
     members: HashMap<InstanceId, Member>,
     peers: HashMap<Entry, Peer>,
     outdated: Vec<Outdated>,
+    /// Those with our layout that have not shown a card yet: since when, and the last try to open their board.
+    strange: HashMap<Entry, (Instant, Option<Instant>)>,
+    /// Lanes that could not be opened, and when.
+    closed: HashMap<(InstanceId, u64), Instant>,
     looked: Option<Instant>,
     cleaned: Instant,
     /// How many more times to free what dead synths have left behind.
@@ -101,6 +114,8 @@ impl Shared {
             members: HashMap::new(),
             peers: HashMap::new(),
             outdated: Vec::new(),
+            strange: HashMap::new(),
+            closed: HashMap::new(),
             looked: None,
             cleaned: Instant::now(),
             tries: TRIES,
@@ -132,18 +147,28 @@ impl Shared {
             }
         }
         let entries = self.register.entries();
-        state.outdated =
-            if entries.iter().any(|e| e.layout != self.layout) { self.register.outdated(self.layout) } else { vec![] };
-        let is_member = |e: &Entry| state.members.contains_key(&e.id);
-        let entries: Vec<Entry> = entries.into_iter().filter(|e| e.layout == self.layout && !is_member(e)).collect();
-        state.peers.retain(|e, _| entries.contains(e));
-        for entry in entries {
-            if !state.peers.contains_key(&entry)
-                && let Ok(board) = OpenBoard::open(&self.node, entry.id, entry.session)
-            {
+        let is_ours = |e: &&Entry| e.layout == self.layout && !state.members.contains_key(&e.id);
+        let ours: Vec<Entry> = entries.iter().filter(is_ours).cloned().collect();
+        state.peers.retain(|e, _| ours.contains(e));
+        state.closed.retain(|_, tried| tried.elapsed() < AGAIN);
+        state.strange.retain(|e, _| ours.contains(e) && state.peers.get(e).is_none_or(|p| p.card.is_none()));
+        for entry in ours {
+            if state.peers.get(&entry).is_some_and(|p| p.card.is_some()) {
+                continue;
+            }
+            let (_, tried) = state.strange.entry(entry.clone()).or_insert_with(|| (Instant::now(), None));
+            if state.peers.contains_key(&entry) || tried.is_some_and(|t| t.elapsed() < AGAIN) {
+                continue;
+            }
+            *tried = Some(Instant::now());
+            if let Ok(board) = OpenBoard::open(&self.node, entry.id, entry.session) {
                 state.peers.insert(entry, Peer { board, revision: 0, card: None, dests: HashMap::new() });
             }
         }
+        let strange = state.strange.iter().filter(|(_, (since, _))| since.elapsed() > STRANGE);
+        let strange: Vec<Entry> = strange.map(|(e, _)| e.clone()).collect();
+        let is_normal = strange.is_empty() && entries.iter().all(|e| e.layout == self.layout);
+        state.outdated = if is_normal { Vec::new() } else { self.register.outdated(self.layout, &entries, &strange) };
     }
 }
 
@@ -208,8 +233,8 @@ impl Link for Shared {
         let entry = Entry { id, session: RouteId::random().0, layout: self.layout };
         let place = self.register.enter(entry).map_err(|e| ClaimError::Broken(e.into()))?.ok_or(ClaimError::Taken)?;
         let board = Board::create(&self.node, id, place.entry.session).map_err(ClaimError::Broken)?;
-        let (inbox, seen, status) = (Vec::new(), HashMap::new(), Vec::new());
-        let member = Member { place, board, card: None, announced: String::new(), inbox, seen, status };
+        let (inbox, outbox, seen, status) = (Vec::new(), VecDeque::new(), HashMap::new(), Vec::new());
+        let member = Member { place, board, card: None, announced: String::new(), inbox, outbox, seen, status };
         state.members.insert(id, member);
         Ok(())
     }
@@ -238,10 +263,14 @@ impl Link for Shared {
         for (entry, peer) in &mut state.peers {
             let head = peer.board.head();
             if head.revision != peer.revision
-                && let Some(card) = peer.board.card(&head).and_then(|text| read_card(entry, &text))
+                && let Some(text) = peer.board.card(&head)
             {
-                peer.dests = card.dests.iter().map(|d| (short(&d.id), d.id.clone())).collect();
-                (peer.revision, peer.card) = (head.revision, Some(card));
+                // One that makes no sense now does not later either.
+                peer.revision = head.revision;
+                if let Some(card) = read_card(entry, &text) {
+                    peer.dests = card.dests.iter().map(|d| (short(&d.id), d.id.clone())).collect();
+                    peer.card = Some(card);
+                }
             }
         }
         let own = state.members.values().filter_map(|m| m.card.clone());
@@ -258,7 +287,7 @@ impl Link for Shared {
         if let Some((session, sender)) = session.zip(state.members.get_mut(&from))
             && let Ok(text) = serde_json::to_vec(&edit)
         {
-            sender.board.write_post(to, session, &text);
+            sender.outbox.push_back((to, session, text));
         }
     }
 
@@ -266,6 +295,9 @@ impl Link for Shared {
         let mut state = self.state();
         let State { members, peers, .. } = &mut *state;
         let Some(member) = members.get_mut(&id) else { return Vec::new() };
+        for (to, session, text) in member.outbox.drain(..AT_ONCE.min(member.outbox.len())) {
+            member.board.write_post(to, session, &text);
+        }
         let mut edits = std::mem::take(&mut member.inbox);
         member.seen.retain(|e, _| peers.contains_key(e));
         for (entry, peer) in peers {
@@ -321,7 +353,14 @@ impl Link for Shared {
     }
 
     fn open_lane(&self, id: InstanceId, serial: u64) -> Option<Box<dyn LaneReader>> {
-        Some(Box::new(OpenLane::open(&self.node, id, serial).ok()?))
+        if self.state().closed.get(&(id, serial)).is_some_and(|tried| tried.elapsed() < AGAIN) {
+            return None;
+        }
+        let lane = OpenLane::open(&self.node, id, serial);
+        if lane.is_err() {
+            self.state().closed.insert((id, serial), Instant::now());
+        }
+        Some(Box::new(lane.ok()?))
     }
 }
 

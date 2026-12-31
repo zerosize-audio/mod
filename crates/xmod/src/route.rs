@@ -1,11 +1,12 @@
 //! Instances and the routes between them. This is what a synth saves, and what synths tell each other.
 
-use std::{fmt, str::FromStr, sync::Arc};
+use std::{collections::BTreeMap, fmt, str::FromStr, sync::Arc};
 
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{DeserializeOwned, Error as _},
 };
+use serde_json::Value;
 
 use crate::{Curve, DestInfo, Rate, SourceInfo, Unit};
 
@@ -96,13 +97,16 @@ pub struct Route {
     pub curve: Curve,
     /// Silent, but not forgotten.
     pub muted: bool,
+    /// Whatever a newer version has added. It is kept, so that an older synth loses nothing of a route that it stores.
+    #[serde(flatten)]
+    pub more: BTreeMap<String, Value>,
 }
 
 impl Route {
     /// A plain route with a new id.
     #[must_use]
     pub fn new(from: Address, to: Address, depth: f32) -> Self {
-        Self { id: RouteId::random(), from, to, depth, curve: Curve::default(), muted: false }
+        Self { id: RouteId::random(), from, to, depth, curve: Curve::default(), muted: false, more: BTreeMap::new() }
     }
 
     /// Makes the route belong to a copy of the synth that kept it.
@@ -190,21 +194,25 @@ pub struct Card {
     /// The synth's version.
     pub version: String,
     /// What it sends. This never changes while the synth runs, so all copies of the card share it.
-    #[serde(deserialize_with = "known_ports")]
+    #[serde(default, deserialize_with = "known_ports")]
     pub sources: Arc<[SourceCard]>,
     /// What it accepts.
-    #[serde(deserialize_with = "known_ports")]
+    #[serde(default, deserialize_with = "known_ports")]
     pub dests: Arc<[DestCard]>,
     /// The routes it stores.
-    #[serde(deserialize_with = "known_items")]
+    #[serde(default, deserialize_with = "known_items")]
     pub routes: Vec<Route>,
     /// The sources of others that it listens to.
+    #[serde(default, deserialize_with = "known_items")]
     pub listens: Vec<(InstanceId, String)>,
     /// The sources it is sending, each with a number that is new whenever the lane is.
+    #[serde(default, deserialize_with = "known_items")]
     pub lanes: Vec<(String, u64)>,
     /// It cannot send any more sources.
+    #[serde(default)]
     pub lanes_full: bool,
     /// Somebody pressed MUTE ALL ROUTES here.
+    #[serde(default)]
     pub mute_all: bool,
     /// Host frames by which it delays its own input, so that its routes arrive on time.
     #[serde(default)]
@@ -216,7 +224,7 @@ pub struct Card {
 
 /// Reads what this version knows, and skips items from a newer one: a port with a new unit, a route with a new curve.
 fn known_items<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Vec<T>, D::Error> {
-    let items = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    let items = Vec::<Value>::deserialize(deserializer)?;
     Ok(items.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect())
 }
 
@@ -225,7 +233,8 @@ fn known_ports<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) 
 }
 
 /// A name that can be drawn: one short line, without characters that turn the text around it.
-pub(crate) fn plain_name(name: &str) -> String {
+#[must_use]
+pub fn plain_name(name: &str) -> String {
     let odd = |c: char| {
         c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     };
@@ -257,13 +266,33 @@ impl Card {
 }
 
 /// What a plugin keeps in its saved state.
+///
+/// Projects live longer than plugins, and an older plugin may open a newer project. What it does not know, it keeps and
+/// saves again. For the same reason [`FORMAT`](Self::FORMAT) never changes: new things are added, old ones stay.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub(crate) struct Saved {
     pub(crate) format: u32,
     pub(crate) id: InstanceId,
     pub(crate) name: String,
-    #[serde(deserialize_with = "known_items")]
-    pub(crate) routes: Vec<Route>,
+    pub(crate) routes: Vec<Kept>,
+    #[serde(flatten)]
+    pub(crate) more: BTreeMap<String, Value>,
+}
+
+/// A route in a saved state.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Kept {
+    Known(Route),
+    /// From a newer version, with a curve that this one does not have. It moves nothing here.
+    Unknown(Value),
+}
+
+/// What a synth keeps for a newer version of itself.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct Newer {
+    routes: Vec<Value>,
+    more: BTreeMap<String, Value>,
 }
 
 impl Saved {
@@ -271,6 +300,37 @@ impl Saved {
 
     pub(crate) fn parse(text: &str) -> Option<Self> {
         serde_json::from_str(text).ok().filter(|s: &Self| s.format == Self::FORMAT)
+    }
+
+    pub(crate) fn new(id: InstanceId, name: String, routes: Vec<Route>, newer: Newer) -> Self {
+        let routes = routes.into_iter().map(Kept::Known).chain(newer.routes.into_iter().map(Kept::Unknown));
+        Self { format: Self::FORMAT, id, name, routes: routes.collect(), more: newer.more }
+    }
+
+    /// The routes that end at `id`, and what this version does not know. If `id` is not the one that was saved, this is
+    /// a copy, and its routes become the copy's own.
+    pub(crate) fn split(self, id: InstanceId) -> (Vec<Route>, Newer) {
+        let (mut known, mut newer) = (Vec::new(), Newer { routes: Vec::new(), more: self.more });
+        for route in self.routes.into_iter().take(crate::MAX_ROUTES) {
+            match route {
+                Kept::Known(route) if self.id == id => known.push(route.sanitized()),
+                Kept::Known(route) => known.push(route.sanitized().moved(self.id, id)),
+                Kept::Unknown(mut route) if route.is_object() => {
+                    if self.id != id {
+                        for end in ["/from/instance", "/to/instance"] {
+                            if let Some(end) = route.pointer_mut(end).filter(|end| **end == self.id.to_string()) {
+                                *end = id.to_string().into();
+                            }
+                        }
+                        route["id"] = RouteId::random().to_string().into();
+                    }
+                    newer.routes.push(route);
+                }
+                Kept::Unknown(_) => {}
+            }
+        }
+        known.retain(|r| r.to.instance == id);
+        (known, newer)
     }
 }
 
@@ -291,7 +351,7 @@ mod tests {
         let id = InstanceId::random();
         let end = |port: &str| Address { instance: id, port: port.into() };
         let route = Route::new(end("lfo"), end("cutoff"), 0.3);
-        let saved = Saved { format: Saved::FORMAT, id, name: "VXT 1".into(), routes: vec![route] };
+        let saved = Saved::new(id, "VXT 1".into(), vec![route], Newer::default());
         let text = serde_json::to_string(&saved).unwrap();
         assert_eq!(Saved::parse(&text), Some(saved));
         assert_eq!(Saved::parse("{}"), None);
@@ -324,6 +384,49 @@ mod tests {
         assert_eq!(card.routes, std::slice::from_ref(&route));
 
         let saved = format!(r#"{{"format":1,"id":"{id}","name":"X","routes":[{odd},{good}],"mood":1}}"#);
-        assert_eq!(Saved::parse(&saved).unwrap().routes, [route]);
+        let (known, newer) = Saved::parse(&saved).unwrap().split(id);
+        assert_eq!(known, [route]);
+        // Nothing is lost when the older synth saves the project again.
+        let again = serde_json::to_string(&Saved::new(id, "X".into(), known, newer)).unwrap();
+        let sorted = saved.replace(&format!("{odd},{good}"), &format!("{good},{odd}"));
+        let value = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        assert_eq!(value(&again), value(&sorted));
+    }
+
+    #[test]
+    fn a_copy_takes_routes_along_that_it_does_not_understand() {
+        let (original, copy) = (InstanceId(7), InstanceId(8));
+        let end = |id| Address { instance: id, port: "p".into() };
+        let route = serde_json::to_string(&Route::new(end(original), end(original), 0.3)).unwrap();
+        let odd = route.replace("Linear", "Wavy");
+        let saved = format!(r#"{{"format":1,"id":"{original}","name":"X","routes":[{odd},7]}}"#);
+        let (known, newer) = Saved::parse(&saved).unwrap().split(copy);
+        assert_eq!((known.len(), newer.routes.len()), (0, 1));
+        assert_eq!(newer.routes[0]["from"]["instance"], copy.to_string());
+        assert_eq!(newer.routes[0]["to"]["instance"], copy.to_string());
+        assert!(!odd.contains(newer.routes[0]["id"].as_str().unwrap()));
+        assert_eq!(newer.routes[0]["curve"]["shape"], "Wavy");
+    }
+
+    /// A newer synth edits a route that an older one stores, and the other way round.
+    #[test]
+    fn a_route_keeps_what_a_newer_version_added() {
+        let end = |port: &str| Address { instance: InstanceId(7), port: port.into() };
+        let text = serde_json::to_string(&Edit::Put(Route::new(end("a"), end("b"), 0.3))).unwrap();
+        let newer = text.replace("\"muted\":false", "\"muted\":false,\"lag\":{\"ms\":[1,2.5]}");
+        assert_ne!(text, newer);
+        let Edit::Put(route) = serde_json::from_str(&newer).unwrap() else { panic!() };
+        assert_eq!(serde_json::to_string(&Edit::Put(route.sanitized())).unwrap(), newer);
+    }
+
+    /// Whatever a future version drops or changes, the rest of its card stays readable.
+    #[test]
+    fn a_card_needs_only_an_id_and_names() {
+        let text = r#"{"id":"07","name":"X","synth":"X","version":"9","listens":[["07","a"],["07","b",1],{"new":1}],
+            "lanes":[["a",5],["b",6,"voice"]]}"#;
+        let card: Card = serde_json::from_str(text).unwrap();
+        assert_eq!(card.listens, [(InstanceId(7), "a".to_owned())]);
+        assert_eq!(card.lanes, [("a".to_owned(), 5)]);
+        assert!(card.sources.is_empty() && card.routes.is_empty());
     }
 }

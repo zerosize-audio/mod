@@ -1,14 +1,19 @@
 //! What synths that are already installed expect of us.
 //!
+//! Also see `later.rs`, for what we expect of synths that are still to come.
+//!
 //! If a test here fails, either undo the change, or give [`LAYOUT`] a new number and write down the new format.
+
+#![allow(unsafe_code)]
 
 use std::{
     fmt::Write,
     mem::{offset_of, size_of},
 };
 
+use iceoryx2::prelude::ZeroCopySend;
 use zerosize_xmod::{
-    Card, Edit,
+    Card, Edit, Rate,
     link::{CHUNK, CHUNKS, CONTROL_STEP},
 };
 
@@ -77,4 +82,38 @@ fn a_new_card_has_everything_that_old_ones_need() {
     for (field, value) in old.as_object().unwrap() {
         assert_eq!(new.get(field), Some(value), "{field}");
     }
+}
+
+/// iceoryx2 compares these, and refuses other versions of itself.
+#[test]
+fn iceoryx2_and_the_names_of_types_stay() {
+    macro_rules! same {
+        ($($type:ident)*) => {
+            // SAFETY: nothing is done with the name but to compare it.
+            $(assert_eq!(unsafe { $type::type_name() }, concat!("zerosize_xmod_link::memory::", stringify!($type)));)*
+        };
+    }
+    same!(RawChunk RawHead Page BoardHead Post RawState States);
+    let used: Vec<_> = include_str!("../Cargo.toml").lines().filter(|l| l.starts_with("iceoryx2")).collect();
+    assert!(used.len() == 6 && used.iter().all(|l| l.ends_with(r#" = "=0.11.0""#)), "{used:?}");
+}
+
+/// The words for kinds of ports. A new one is added here; an old one stays.
+#[test]
+fn the_words_in_cards_stay() {
+    use zerosize_xmod::{RouteState, Shape, Unit};
+    let words = |list: String| list.replace('"', "");
+    let units =
+        [Unit::Normalized, Unit::Semitones, Unit::Octaves, Unit::Cycles, Unit::LinearFm, Unit::Gain, Unit::Sample];
+    assert_eq!(
+        words(serde_json::to_string(&units).unwrap()),
+        "[Normalized,Semitones,Octaves,Cycles,LinearFm,Gain,Sample]"
+    );
+    assert_eq!(words(serde_json::to_string(&[Shape::Linear, Shape::Squared, Shape::S]).unwrap()), "[Linear,Squared,S]");
+    assert_eq!(words(serde_json::to_string(&[Rate::Control, Rate::Audio]).unwrap()), "[Control,Audio]");
+    // These travel as numbers.
+    let states: Vec<_> = RouteState::ALL.iter().map(|s| (*s as u32, format!("{s:?}"))).collect();
+    let expected = ["Waiting", "Live", "Late", "Stopped", "OtherRate", "NoLane"];
+    assert!(states.iter().map(|(n, s)| (*n, s.as_str())).eq((0..).zip(expected)), "{states:?}");
+    assert_eq!(zerosize_xmod::link::CARD, PAGE * PAGES as usize);
 }

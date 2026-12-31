@@ -107,6 +107,11 @@ fn answer(slot: &mut Slot, question: &str) -> String {
             route.depth = depth.parse().unwrap();
             format!("{:?}", panel.put(route).is_ok())
         }
+        ["clear"] => {
+            let own = panel.routes().into_iter().filter(|r| r.to.instance == panel.id());
+            own.for_each(|r| panel.remove(r.id));
+            "ok".into()
+        }
         ["undo"] => panel.undo().to_string(),
         _ => panic!("{question}"),
     }
@@ -140,7 +145,11 @@ impl Synth {
 
     /// Uses `studio()`, as a plugin does, for a user with this home on a system with that shared folder.
     fn plugin(home: &Path, system: &Path) -> Self {
-        let mut command = Self::command(&std::env::current_exe().unwrap());
+        Self::plugin_build(&std::env::current_exe().unwrap(), home, system)
+    }
+
+    fn plugin_build(program: &Path, home: &Path, system: &Path) -> Self {
+        let mut command = Self::command(program);
         command.env("XMOD_FOLDER", DEFAULT);
         command.envs(["HOME", "LOCALAPPDATA"].map(|name| (name, home))).env_remove("XDG_DATA_HOME");
         command.envs(["TMPDIR", "ProgramData", "XDG_RUNTIME_DIR"].map(|name| (name, system)));
@@ -267,6 +276,21 @@ fn plugins_find_each_other_by_themselves() {
     zoe.expect("synths", "2");
     let shared = std::fs::read_dir(system.join("Zerosize Audio")).unwrap().count();
     assert_eq!(shared, 2, "only those with other letters in their name use the system's folder");
+    // Synths that are installed look exactly there. This must never change.
+    let home = if cfg!(windows) {
+        ""
+    } else if cfg!(target_os = "macos") {
+        "Library/Application Support"
+    } else {
+        ".local/share"
+    };
+    let register = |base: PathBuf, name: &str| base.join("Zerosize Audio").join(name).join("register/register.lock");
+    assert!(register(ann.join(home), "xmod").is_file());
+    let data = if home.is_empty() { jose.clone() } else { jose.join(home) };
+    // FNV-1a.
+    let hash = data.as_os_str().as_encoded_bytes().iter();
+    let hash = hash.fold(0xCBF2_9CE4_8422_2325, |h: u64, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01B3));
+    assert!(register(system, &format!("xmod-{hash:016x}")).is_file());
 }
 
 #[test]
@@ -356,6 +380,7 @@ fn an_older_build_takes_part() {
     let (at_old, at_new) = (old.ask("id"), new.ask("id"));
     if layout != zerosize_xmod_link::LAYOUT {
         new.expect("outdated", "1");
+        old.expect("outdated", "1");
         assert_eq!((new.ask("synths"), old.ask("synths")), ("1".into(), "1".into()));
         return;
     }
@@ -391,4 +416,79 @@ fn an_older_build_takes_part() {
     new.ask("send half");
     old.expect("heard", "-0.5");
     new.expect("heard", "0.5");
+    drop((old, new));
+
+    // Both look in the same place, without being told.
+    let base = std::env::temp_dir().join(format!("x{:08x}", RouteId::random().0 as u32));
+    std::fs::create_dir_all(&base).unwrap();
+    let mut old = Synth::plugin_build(&older, &base, &base);
+    let mut new = Synth::plugin(&base, &base);
+    old.expect("synths", "4");
+    new.expect("synths", "4");
+}
+
+/// Hosts start, crash and hang while others connect. `XMOD_CHAOS_SECONDS` sets how long. Afterwards all is well.
+#[cfg(unix)]
+#[test]
+fn a_wild_evening_ends_in_order() {
+    let seconds = std::env::var("XMOD_CHAOS_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(4);
+    let seed = std::env::var("XMOD_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    println!("seed {seed}, {seconds} s");
+    let mut random = Random(seed);
+    let folder = folder();
+    let mut synths: Vec<Synth> = (0..3).map(|_| Synth::start(&folder, None)).collect();
+    let mut projects: Vec<String> = Vec::new();
+    let started = Instant::now();
+    while started.elapsed().as_secs() < seconds {
+        let any = random.below(synths.len() as u64) as usize;
+        match random.below(6) {
+            // A crash, at any moment.
+            0 if synths.len() > 2 => drop(synths.swap_remove(any)),
+            1 if synths.len() < 7 => synths.push(Synth::start(&folder, None)),
+            // Somebody opens a project again, perhaps one that is open already.
+            2 if synths.len() < 7 && !projects.is_empty() => {
+                let project = &projects[random.below(projects.len() as u64) as usize];
+                synths.push(Synth::start(&folder, Some(project)));
+            }
+            3 => projects.push(synths[any].ask("save")),
+            4 => {
+                signal(&synths[any], "-STOP");
+                std::thread::sleep(Duration::from_millis(random.below(200)));
+                signal(&synths[any], "-CONT");
+            }
+            _ => {
+                let other = random.below(synths.len() as u64) as usize;
+                let (from, to) = (synths[any].ask("id"), synths[other].ask("id"));
+                // This may be refused: one of them may not have seen the other yet.
+                synths[any].ask(&format!("connect {from} {to}"));
+            }
+        }
+    }
+
+    let count = synths.len();
+    let ids: Vec<String> = synths.iter_mut().map(|s| s.ask("id")).collect();
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), count, "each has an id of its own");
+    for synth in &mut synths {
+        synth.expect("synths", &count.to_string());
+        synth.expect("outdated", "0");
+        synth.ask("clear");
+    }
+    for synth in &mut synths {
+        synth.expect("routes", "0");
+        synth.ask("send half");
+    }
+    for (synth, from) in synths.iter_mut().zip(ids.iter().cycle().skip(1)) {
+        let to = synth.ask("id");
+        assert_eq!(synth.ask(&format!("connect {from} {to}")), "true");
+    }
+    for synth in &mut synths {
+        synth.expect("heard", "0.25");
+        synth.expect("states", &format!("[{}]", vec!["Live"; count].join(", ")));
+    }
+    // A board and a lane for each, and nothing of the dead ones.
+    let started = Instant::now();
+    while boards(&folder) != 2 * count {
+        assert!(started.elapsed().as_secs() < 20, "{} instead of {}", boards(&folder), 2 * count);
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

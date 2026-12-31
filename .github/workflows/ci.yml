@@ -32,6 +32,7 @@ jobs:
           # Other nonsense in every run. The test prints its seed when it fails.
           XMOD_FUZZ_SEED: ${{ github.run_id }}
           XMOD_FUZZ_SECONDS: 20
+          XMOD_CHAOS_SECONDS: 20
       # What goes wrong between processes depends on how they happen to start.
       - name: Processes, 60 times
         run: |
@@ -51,7 +52,7 @@ jobs:
           cargo build --locked -p zerosize-xmod-link --example studio
           crates/xmod-link/tests/sandbox-macos.sh target/debug/examples/studio
 
-  # Users do not update all their synths on one day.
+  # Users do not update all their synths on one day, and no two synths are built alike.
   versions:
     strategy:
       fail-fast: false
@@ -62,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup toolchain install stable 1.89 --profile minimal && rustup default stable
       - run: crates/xmod-link/tests/versions.sh
 
   lint:

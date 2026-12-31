@@ -1448,7 +1448,10 @@ version = "0.1.0"
 dependencies = [
  "example-native",
  "iceoryx2",
+ "iceoryx2-bb-elementary",
  "iceoryx2-bb-elementary-traits",
+ "iceoryx2-bb-memory",
+ "iceoryx2-bb-posix",
  "iceoryx2-cal",
  "serde",
  "serde_json",

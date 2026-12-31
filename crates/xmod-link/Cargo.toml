@@ -12,7 +12,10 @@ publish.workspace = true
 zerosize-xmod.workspace = true
 # Exact: iceoryx2 refuses to talk to any other version of itself. Changing it means a new `LAYOUT`.
 iceoryx2 = "=0.11.0"
+iceoryx2-bb-elementary = "=0.11.0"
 iceoryx2-bb-elementary-traits = "=0.11.0"
+iceoryx2-bb-memory = "=0.11.0"
+iceoryx2-bb-posix = "=0.11.0"
 iceoryx2-cal = "=0.11.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

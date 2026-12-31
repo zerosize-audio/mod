@@ -1,6 +1,9 @@
 //! What is in shared memory: a lane for each source that somebody listens to, and a board for each instance.
 //!
 //! Everything read here was written by another process, so nothing in it is trusted.
+//!
+//! iceoryx2 connects two synths only if their types have the same names. Those are written down here, because the ones
+//! that Rust makes up depend on the module, and may change with the compiler.
 
 use std::{fmt::Debug, fs, io, path::Path};
 
@@ -21,12 +24,13 @@ use zerosize_xmod::{
 use crate::files::Files;
 
 /// Readers of one board or lane. A synth opens one for each of its routes.
-const MAX_READERS: usize = 256;
+pub(crate) const MAX_READERS: usize = 256;
 /// Processes, or plugins with their own copy of this library, that use one board or lane.
-const MAX_NODES: usize = 128;
+pub(crate) const MAX_NODES: usize = 128;
 
 /// A plain copy of [`Chunk`].
 #[derive(Debug, Clone, Copy, ZeroCopySend)]
+#[type_name("zerosize_xmod_link::memory::RawChunk")]
 #[repr(C)]
 pub(crate) struct RawChunk {
     pub(crate) position: i64,
@@ -37,6 +41,7 @@ pub(crate) struct RawChunk {
 
 /// A plain copy of [`Head`].
 #[derive(Debug, Clone, Copy, ZeroCopySend)]
+#[type_name("zerosize_xmod_link::memory::RawHead")]
 #[repr(C)]
 pub(crate) struct RawHead {
     pub(crate) start: i64,
@@ -61,11 +66,13 @@ pub(crate) const POST: usize = 1024;
 pub(crate) const STATES: usize = 256;
 
 #[derive(Debug, Clone, Copy, ZeroCopySend)]
+#[type_name("zerosize_xmod_link::memory::Page")]
 #[repr(C)]
 pub(crate) struct Page(pub(crate) [u8; PAGE]);
 
 /// Says what the rest of the board holds.
 #[derive(Debug, Clone, Copy, ZeroCopySend)]
+#[type_name("zerosize_xmod_link::memory::BoardHead")]
 #[repr(C)]
 pub(crate) struct BoardHead {
     /// Grows with every card.
@@ -80,6 +87,7 @@ pub(crate) struct BoardHead {
 
 /// An edit for somebody else.
 #[derive(Debug, Clone, Copy, ZeroCopySend)]
+#[type_name("zerosize_xmod_link::memory::Post")]
 #[repr(C)]
 pub(crate) struct Post {
     pub(crate) number: u64,
@@ -92,6 +100,7 @@ pub(crate) struct Post {
 
 /// How one route is doing.
 #[derive(Debug, Clone, Copy, Default, ZeroCopySend)]
+#[type_name("zerosize_xmod_link::memory::RawState")]
 #[repr(C)]
 pub(crate) struct RawState {
     pub(crate) route: u64,
@@ -104,6 +113,7 @@ pub(crate) struct RawState {
 }
 
 #[derive(Debug, Clone, Copy, ZeroCopySend)]
+#[type_name("zerosize_xmod_link::memory::States")]
 #[repr(C)]
 pub(crate) struct States(pub(crate) [RawState; STATES]);
 
@@ -132,6 +142,7 @@ fn error(e: impl Debug) -> LinkError {
 type Entry<T> = EntryHandle<Files, u32, T>;
 type EntryMut<T> = EntryHandleMut<Files, u32, T>;
 type Service = PortFactory<Files, u32>;
+type Creator = iceoryx2::service::builder::blackboard::Creator<u32, Files>;
 
 pub(crate) fn name(kind: &str, id: InstanceId, serial: u64) -> Result<ServiceName, LinkError> {
     ServiceName::new(&format!("{kind}/{id}/{serial:016x}")).map_err(error)
@@ -189,6 +200,16 @@ pub(crate) struct Lane {
 
 impl Lane {
     pub(crate) fn create(node: &Node<Files>, id: InstanceId, serial: u64, _rate: Rate) -> Result<Self, LinkError> {
+        Self::create_with(node, id, serial, |creator| creator)
+    }
+
+    /// With what a later version may `add`.
+    pub(crate) fn create_with(
+        node: &Node<Files>,
+        id: InstanceId,
+        serial: u64,
+        add: impl FnOnce(Creator) -> Creator,
+    ) -> Result<Self, LinkError> {
         let empty = RawChunk { position: i64::MIN, len: 0, _pad: 0, samples: [0.0; CHUNK] };
         let head = RawHead { start: 0, end: 0, stream: 0.0, song: 0.0, rate: 0.0, trail: 0, state: 0 };
         let name = name("lane", id, serial)?;
@@ -198,7 +219,7 @@ impl Lane {
         for slot in 0..CHUNKS as u32 {
             creator = creator.add::<RawChunk>(slot, empty);
         }
-        let service = creator.create().map_err(error)?;
+        let service = add(creator).create().map_err(error)?;
         let writer = service.writer_builder().create().map_err(error)?;
         let ring = (0..CHUNKS as u32).map(|slot| Ok(settle(entry_mut(&writer, slot)?, empty)));
         let ring = ring.collect::<Result<_, LinkError>>()?;
@@ -264,6 +285,16 @@ pub(crate) struct Board {
 
 impl Board {
     pub(crate) fn create(node: &Node<Files>, id: InstanceId, session: u64) -> Result<Self, LinkError> {
+        Self::create_with(node, id, session, |creator| creator)
+    }
+
+    /// With what a later version may `add`.
+    pub(crate) fn create_with(
+        node: &Node<Files>,
+        id: InstanceId,
+        session: u64,
+        add: impl FnOnce(Creator) -> Creator,
+    ) -> Result<Self, LinkError> {
         let head = BoardHead { revision: 0, hash: 0, len: 0, states: 0, posted: 0 };
         let post = Post { number: 0, to: [0; 2], session: 0, len: 0, text: [0; POST] };
         let name = name("board", id, session)?;
@@ -277,7 +308,7 @@ impl Board {
         for key in PAGES..PAGES + POSTS {
             creator = creator.add::<Post>(key, post);
         }
-        let service = creator.create().map_err(error)?;
+        let service = add(creator).create().map_err(error)?;
         let writer = service.writer_builder().create().map_err(error)?;
         Ok(Self {
             head,

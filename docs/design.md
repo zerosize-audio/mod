@@ -319,8 +319,8 @@ repeatable, neither is the result (VXT documents that its output varies from run
 
 ## 7. Shared memory
 
-**The link is [iceoryx2](https://crates.io/crates/iceoryx2), a maintained Rust shared-memory library.** We write no
-shared-memory code of our own. It supplies the mapping, discovery, exclusive ownership, crash detection and cleanup.
+**The link is [iceoryx2](https://crates.io/crates/iceoryx2), a maintained Rust shared-memory library.** It supplies the
+mapping, discovery, exclusive ownership, crash detection and cleanup. We changed one part: it closes each file once it is mapped.
 
 ### Why this crate
 
@@ -346,6 +346,11 @@ I searched crates.io with 13 queries (170 related crates) and looked closer at t
   rates differ (two DAWs), audio routes are refused and control routes still work.
 - **Fixed limits per instance:** 64 lanes and 256 routes. Lanes are created when somebody listens, so an unused synth uses
   none; at 64 the page shows NO LANE on the new route. A lane takes about 0.4 MB.
+- **Few open files.** iceoryx2 keeps three files open for every board and lane, in every plugin library that reads it: 50 synths from
+  five libraries had 820, and some systems allow a program only 256. Ours are closed once they are mapped, so what stays open is
+  one lock per synth and four files per library: 65 for the same 50 synths.
+- **Many edits at once arrive.** A synth sends at most 32 at a time, and a board keeps the last 128. Only a receiver whose host
+  hangs meanwhile can miss some, and then the page shows that nothing has changed.
 - **A background thread per instance** creates, finds and opens lanes. The audio and worker threads only read and write
   slots of lanes that are already open.
 - **Data from other processes is untrusted:** indices are masked, lengths checked, non-finite samples become 0.
@@ -409,8 +414,13 @@ plugins into helper processes with a separate sandbox each. Those synths would n
 - Each instance also leaves a small file whose format never changes: name, synth, version, and in its file name the id and
   layout version. Its lock is held while the synth runs, so a crash frees the id. With it, the page lists such a
   synth as **NEEDS UPDATE** instead of hiding it.
-- Additions keep the layout version. Readers skip units, curves and fields they do not know. Breaking changes wait for a
-  major release, and all seven synths are rebuilt for it.
+- A synth with the same layout that still cannot be read for three seconds is listed there too. Nothing goes missing silently.
+- Additions keep the layout version. Readers skip units, curves and fields they do not know, and hand on or save again what they
+  did not understand of a route. New entries on a board or lane are additions too.
+- Breaking changes wait for a major release. A synth may then serve the old and the new layout at once, so that synths can
+  be updated one by one. Every version with XMOD is ready for that.
+- What must stay is written down in tests ([develop.md](develop.md)), and CI runs older builds and other compilers' builds next
+  to every change.
 
 ## 8. Global parameters
 
@@ -436,8 +446,8 @@ it would not work with the target's window closed.
 - Names, track positions and process ids are never used as identity: they repeat or change.
 - **Duplicated tracks** produce two instances with one id. Only one instance can hold the lock of an id, so the second
   takes a new id and a new name, and its own routes come with it. Routes at other synths keep pointing at the first.
-- What an instance stores (section 3) is one versioned JSON string in one persisted field. Older plugin versions
-  ignore it.
+- What an instance stores (section 3) is one JSON string in one persisted field. Plugin versions without XMOD
+  ignore it. An older version with XMOD keeps whatever it does not know, and saves it again.
 - Names default to `VXT 1`, `VXT 2` and can be edited on the page. If two synths start at the same moment and take the same
   number, one of them moves on to the next.
 - Routes belong to the project, not to the patch, so changing presets keeps them. A patch cannot

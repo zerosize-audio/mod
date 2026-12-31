@@ -11,6 +11,12 @@ pub const CHUNKS: usize = 256;
 /// Host frames between two values of a control lane.
 pub const CONTROL_STEP: i64 = 32;
 
+/// Bytes that the text of a [`Card`] may have. A synth whose card is longer cannot be reached.
+/// [Conformance](crate::conformance) checks it.
+pub const CARD: usize = 512 * 1024;
+
+pub use crate::route::plain_name;
+
 /// A piece of a lane.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Chunk {
@@ -114,7 +120,7 @@ pub trait Link: Send + Sync + 'static {
     fn publish(&self, card: Arc<Card>);
     /// The cards of all running instances, the caller's included.
     fn cards(&self) -> Vec<Arc<Card>>;
-    /// Asks another instance for a change.
+    /// Asks another instance for a change. It may leave with the next call of [`inbox`](Self::inbox).
     fn post(&self, from: InstanceId, to: InstanceId, edit: Edit);
     /// Takes the changes others have asked for.
     fn inbox(&self, id: InstanceId) -> Vec<Edit>;

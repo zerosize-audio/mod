@@ -7,17 +7,18 @@
 //! # }
 //! ```
 
-#![forbid(unsafe_code)]
-
 mod files;
 mod folder;
 #[cfg(test)]
 mod frozen;
 #[cfg(test)]
 mod fuzz;
+#[cfg(test)]
+mod later;
 mod memory;
 mod register;
 mod shared;
+mod storage;
 
 use std::{
     path::Path,

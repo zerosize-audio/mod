@@ -22,7 +22,7 @@ use crate::{
     loopback::Loopback,
     output::Publisher,
     plan::{Exchange, Input, Meter, Output, Plan, RouteState},
-    route::{Saved, plain_name},
+    route::{Newer, Saved, plain_name},
     wait::{Graph, MAX_WAIT, whole},
 };
 
@@ -105,15 +105,8 @@ impl Studio {
             Ok(id) => (id, wanted.filter(|w| *w != id)),
             Err(problem) => return Self::offline(&problem.to_string()).join(info, text),
         };
-        let (mut routes, name) = saved.map_or_else(Default::default, |s| (s.routes, s.name));
-        routes.truncate(MAX_ROUTES);
-        for route in &mut routes {
-            *route = route.clone().sanitized();
-            if let Some(original) = copied_from {
-                *route = route.clone().moved(original, id);
-            }
-        }
-        routes.retain(|r| r.to.instance == id);
+        let name = saved.as_ref().map_or_else(String::new, |s| s.name.clone());
+        let (routes, newer) = saved.map(|s| s.split(id)).unwrap_or_default();
         let named = !name.is_empty() && copied_from.is_none();
         let name = if named { name } else { free_name(&self.link.cards(), info.name) };
 
@@ -130,6 +123,7 @@ impl Studio {
             sources,
             dests,
             routes,
+            newer,
             mute_all: false,
             card: None,
             inputs: HashMap::new(),
@@ -290,6 +284,7 @@ struct State {
     /// The shared ones, for every card.
     ports: (Arc<[SourceCard]>, Arc<[DestCard]>),
     routes: Vec<Route>,
+    newer: Newer,
     mute_all: bool,
     card: Option<Arc<Card>>,
     inputs: HashMap<Wire, Wired>,
@@ -387,7 +382,7 @@ impl Panel {
     #[must_use]
     pub fn save(&self) -> String {
         let s = self.state();
-        let saved = Saved { format: Saved::FORMAT, id: self.id(), name: s.name.clone(), routes: s.routes.clone() };
+        let saved = Saved::new(self.id(), s.name.clone(), s.routes.clone(), s.newer.clone());
         serde_json::to_string(&saved).unwrap_or_default()
     }
 
@@ -397,14 +392,12 @@ impl Panel {
     /// [join](Studio::join) again with it. A text that cannot be read gives a new instance without routes.
     #[must_use = "a state of another instance needs a new `join`"]
     pub fn restore(&self, saved: &str) -> bool {
-        let Some(Saved { format: _, id, name, mut routes }) = Saved::parse(saved).filter(|s| s.id == self.id()) else {
-            return false;
-        };
-        routes.truncate(MAX_ROUTES);
-        routes.retain(|r| r.to.instance == id);
+        let Some(saved) = Saved::parse(saved).filter(|s| s.id == self.id()) else { return false };
+        let (id, name) = (saved.id, saved.name.clone());
+        let (routes, newer) = saved.split(id);
         {
             let mut state = self.state();
-            state.routes = routes.into_iter().map(Route::sanitized).collect();
+            (state.routes, state.newer) = (routes, newer);
             state.apply(id, Edit::Rename(name));
             state.history.clear();
         }
@@ -475,7 +468,8 @@ impl Panel {
         if let Some(card) = self.inner().link.cards().iter().find(|c| c.id == synth) {
             self.remember(vec![(synth, Edit::Rename(card.name.clone()))], false);
         }
-        self.edit(synth, Edit::Rename(name.to_owned()));
+        // A longer one would not fit into an edit.
+        self.edit(synth, Edit::Rename(plain_name(name)));
     }
 
     /// Takes back the last change that was made on this panel. `false` if there is none.

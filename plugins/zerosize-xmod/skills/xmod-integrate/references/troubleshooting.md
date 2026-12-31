@@ -26,5 +26,8 @@
 | A test for allocations fails by one call, only on macOS | There, the first lock of each `Mutex` allocates, also a `try_lock` | Lock it once where it is made |
 | A test for allocations fails now and then | The test counts all threads, and the test runner allocates too | Count per thread |
 | In a test, a route that was just connected does nothing | A route belongs to the synth that receives, and the others see its request at its next tick | Call `tick` on the panels of all synths before each block |
+| Conformance: "others see its name or group cut to 40 plain letters" | The page has no room for more, and cuts it at the reader | A shorter name. The id stays |
+| Conformance: "an id has at most 64 letters" | A route with two longer ids does not fit into an edit | A shorter id, before the first release |
+| Conformance: "the ports and 256 routes take … bytes" | The list of ports does not fit into shared memory, and nobody would see the synth | Fewer or shorter ports: more than about 1,500 is too many |
 | Conformance takes minutes | Hundreds of ports, or many sources in the feedback loops | A shorter `length`, or several tests with a `share` each |
 | Conformance: a port works only with another effect, mode or patch | One patch cannot use every port | `also`, with a patch that uses it |

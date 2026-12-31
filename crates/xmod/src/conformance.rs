@@ -13,7 +13,16 @@
 
 use std::{collections::BTreeSet, fmt};
 
-use crate::{Modulate, PortId, Ports, Rate, Share, block::Buffers, builtin, math::sane_sample};
+use crate::{
+    Address, DestCard, InstanceId, MAX_ROUTES, Modulate, PortId, Ports, Rate, Route, Share, SourceCard,
+    block::Buffers,
+    builtin,
+    link::{CARD, plain_name},
+    math::sane_sample,
+};
+
+/// Letters that an id may have: a route with two of them has to fit into an edit.
+const LONGEST_ID: usize = 64;
 
 /// What is wrong with a synth. One line for each problem.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -197,6 +206,9 @@ impl<M: Modulate> Conformance<M> {
             if id.0.is_empty() || !id.0.chars().all(allowed) {
                 problems.push(format!("{:?}: an id is made of a-z, 0-9, '.', '_' and '-'", id.0));
             }
+            if id.0.len() > LONGEST_ID {
+                problems.push(format!("{}: an id has at most {LONGEST_ID} letters", id.0));
+            }
             if id.0.starts_with(builtin::PREFIX) {
                 problems.push(format!("{}: ids that start with {:?} belong to the SDK", id.0, builtin::PREFIX));
             }
@@ -222,6 +234,17 @@ impl<M: Modulate> Conformance<M> {
             if !(info.max_depth.is_finite() && info.max_depth > 0.0) {
                 problems.push(format!("{}: max_depth is {}", info.id.0, info.max_depth));
             }
+        }
+        let sources = M::Source::ALL.iter().filter_map(|s| M::source(*s).shared()).map(|i| (i.id, i.group, i.name));
+        let dests = M::Dest::ALL.iter().filter_map(|d| M::dest(*d).shared()).map(|i| (i.id, i.group, i.name));
+        for (id, group, name) in sources.chain(dests) {
+            if plain_name(group) != group || plain_name(name) != name {
+                problems.push(format!("{}: others see its name or group cut to 40 plain letters", id.0));
+            }
+        }
+        let size = card_size::<M>();
+        if size > CARD {
+            problems.push(format!("the ports and {MAX_ROUTES} routes take {size} bytes, and others can read {CARD}"));
         }
         for id in (self.new)().inventory() {
             if !ids.contains(id.as_str()) {
@@ -372,6 +395,18 @@ impl<M: Modulate> Conformance<M> {
         }
         if alive { Ok(()) } else { Err("after a feedback loop, the synth stays silent".to_owned()) }
     }
+}
+
+/// Bytes that the card of this synth can have, with all routes that it can store.
+fn card_size<M: Modulate>() -> usize {
+    let sources = M::Source::ALL.iter().filter_map(|s| M::source(*s).shared()).chain(builtin::INFOS);
+    let sources: Vec<_> = sources.map(|i| SourceCard::from(&i)).collect();
+    let dests: Vec<_> = M::Dest::ALL.iter().filter_map(|d| M::dest(*d).shared()).map(|i| DestCard::from(&i)).collect();
+    let end = || Address { instance: InstanceId(0), port: "x".repeat(LONGEST_ID) };
+    let size = |text: serde_json::Result<String>| text.map_or(usize::MAX / 4, |t| t.len());
+    // Each route also has an entry in the list of what the synth listens to. The rest has room for what comes later.
+    let route = size(serde_json::to_string(&Route::new(end(), end(), f32::MIN))) + 2 * LONGEST_ID;
+    size(serde_json::to_string(&sources)) + size(serde_json::to_string(&dests)) + route * MAX_ROUTES + 32 * 1024
 }
 
 /// Every port, and the reason if it is not shared.
