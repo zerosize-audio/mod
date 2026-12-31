@@ -59,7 +59,8 @@ impl Modulate for Synth {
     }
 }
 
-const FORMAT: Format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 64, engine_buffer: 64 };
+const FORMAT: Format =
+    Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 64, engine_buffer: 64, waits: false };
 
 /// Two synths; the second hears one source of the first.
 struct Test {

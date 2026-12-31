@@ -31,7 +31,7 @@ reports extra latency to cancel it (section 6).
 |---|---|
 | Start | XMOD page; routes between any two synths at control rate; macros that other synths can follow |
 | Next | Audio-rate routes between any two synths that have an audio-rate destination |
-| Later | Per-voice routes, aligned mode, scenes, host-bus transport, third-party plugins |
+| Later | Per-voice routes, scenes, host-bus transport, third-party plugins |
 
 Synths: VXT, Heliosyn, Gizmo, Bluebox, digicore, eight-rs and K5000RS.
 
@@ -169,7 +169,7 @@ An instance has two halves, so the audio path never touches the page or saved st
 let (mut engine, panel) = studio.join::<MySynth>(&info, saved_state);
 
 // Engine: moves to whichever thread renders, audio or worker. Never waits, never allocates after `prepare`.
-engine.prepare(Format { host_rate, engine_rate, host_buffer, engine_buffer });
+engine.prepare(Format { host_rate, engine_rate, host_buffer, engine_buffer, waits: true });
 engine.render(&mut synth, Clock { song, playing, tempo }, &notes, macros, [left, right]);
 
 // Panel: stays with the plugin and its editor. Edits routes, draws the page, saves.
@@ -267,18 +267,29 @@ This assumes both plugins run in the same host cycle. REAPER's anticipative FX b
 too. **So the delay is measured, not assumed:** a route starts at this D. If its data arrives late, it raises D to cover
 what it saw, rounded up to 64 frames, and the page shows the new delay. It never changes D back while playing.
 
-**What it means musically.** At 48 kHz, 512 frames is 10.7 ms and 128 is 2.7 ms. A steady FM modulator
-is only phase-shifted. Attacks and one-shot envelopes are audibly late, so there are two modes:
+**On time.** At 48 kHz, 512 frames is 10.7 ms and 128 is 2.7 ms. LFOs and drones do not care, but gates and sharp
+envelopes are audibly late. The host cannot make up for that by itself: the delay is between two plugins, and it only
+knows what each one reports. So a synth that is modulated **waits**: it delays its own input by one host buffer and a
+reserve of 192 frames, reports that as extra latency, and reads its sources at the exact moment. The host starts the
+track that much earlier, and notes and modulation are both on time.
 
-| Mode | Behaviour | For |
-|---|---|---|
-| **Live** (default) | Source is D late; no added latency | Playing, LFOs, drones |
-| **Aligned** | Receiver delays its own notes and audio by D, reads the source exactly, and reports D as extra latency for the host to compensate | Mixing, tight envelopes |
+- **Only who receives waits.** Without incoming routes, or with all of them muted, a synth behaves and reports as it
+  would without XMOD.
+- **Chains add up.** In A to B to C, B waits once and C twice. The longest way to a synth counts.
+- **Loops stay late.** Nobody in a loop can be last, so its routes keep their delay, and the page shows it. All synths of
+  a loop wait equally long for what comes from outside it.
+- **Nothing changes while the song plays**, except when somebody changes the routes. Then a wait may get longer at once,
+  but shorter only when the song stands.
+- **A source that is still late** for 3 s, because of a host that renders ahead or a slow computer, is waited for from the
+  next stop on, up to 2048 frames more.
+- **The limit** is 12,288 frames, about 17 synths in a row at 512 frames.
 
-Worker synths could reach alignment without extra latency: their look-ahead leaves time to wait briefly
-for the source. That needs a spike, and must never happen inside a feedback loop.
+The price is that a synth with incoming routes answers later when it is played live.
 
-**Feedback** is allowed: a synth to itself, A to B to A, and rings of any size. Every route has a delay and nobody waits, so a
+Every card shows how long its synth waits and what its own routes ask for. Each synth finds its own wait from the cards of
+all: nobody is in charge, and a synth that is built without this simply does not wait.
+
+**Feedback** is allowed: a synth to itself, A to B to A, and rings of any size. Inside a loop every route has a delay, so a
 loop is an echo whose period is the sum of its delays, at least one host buffer for each route. Tested:
 
 - A click in rings of 1 to 4 synths comes back at the exact frame, for random orders and block sizes. Three synths in nine

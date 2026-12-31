@@ -8,14 +8,14 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
 use crate::{
-    Address, Card, Curve, DestCard, Edit, Engine, InstanceId, Modulate, Ports, Rate, Route, RouteId, SourceCard,
+    Address, Card, Curve, DestCard, Edit, Engine, InstanceId, Modulate, Ports, Rate, Route, RouteId, SourceCard, Wait,
     builtin,
     input::Line,
     link::{ClaimError, Link, LinkError, Outdated},
@@ -23,6 +23,7 @@ use crate::{
     output::Publisher,
     plan::{Exchange, Input, Meter, Output, Plan, RouteState},
     route::{Saved, plain_name},
+    wait::{Graph, MAX_WAIT, whole},
 };
 
 /// Lanes that one instance can publish at the same time.
@@ -35,6 +36,10 @@ const MAX_UNDO: usize = 100;
 const SAME_GESTURE: Duration = Duration::from_millis(700);
 /// How often an instance looks after itself.
 const TICK: Duration = Duration::from_millis(15);
+/// Seconds after which a delay counts as lasting.
+const LASTING: u32 = 3;
+/// The most that a synth waits because of it, in host frames at 48 kHz. More would make it hard to play.
+const MAX_LATE: u32 = 2048;
 
 /// The name and version of a synth.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -134,6 +139,7 @@ impl Studio {
             waiting: Vec::new(),
             status: Vec::new(),
             history: Vec::new(),
+            late: Late::default(),
             whole: true,
         };
         let (link, problem) = (Arc::clone(&self.link), self.problem.clone());
@@ -205,7 +211,7 @@ pub struct RouteStatus {
     pub dest: String,
     /// Is it working?
     pub state: RouteState,
-    /// How late the source is heard, in host frames.
+    /// How late the source is heard, in host frames. 0 if the synth waits for it.
     pub delay: u32,
     /// How far it moves the destination, in the destination's unit.
     pub level: f32,
@@ -228,6 +234,7 @@ struct Setting {
     curve: Curve,
     bipolar: bool,
     control: bool,
+    lead: i64,
 }
 
 /// Where a handle is: in a plan that was sent, or already in the engine.
@@ -252,6 +259,19 @@ struct Sent {
     key: u64,
     serial: u64,
     place: Place,
+}
+
+/// What was learned about sources that come later than expected.
+#[derive(Default)]
+struct Late {
+    /// How late each one is, and the frame since which it is exactly that late.
+    seen: HashMap<InstanceId, (u32, u64)>,
+    /// The most that lasted.
+    lasting: HashMap<InstanceId, u32>,
+    /// What the wait makes up for already. Follows `lasting` only while the song stands.
+    counted: HashMap<InstanceId, u32>,
+    /// Frames rendered at the last look, and when that changed.
+    frames: Option<(u64, Instant)>,
 }
 
 /// When something was changed, where, and what takes it back.
@@ -280,6 +300,7 @@ struct State {
     /// What the others were told.
     status: Vec<RouteStatus>,
     history: Vec<Done>,
+    late: Late,
     /// No tick has stopped half way.
     whole: bool,
 }
@@ -520,6 +541,13 @@ impl Panel {
         all
     }
 
+    /// How long the plugin has to delay its input, so that its routes arrive on time. The plugin asks for it again
+    /// whenever the host prepares it, and keeps it for the audio thread.
+    #[must_use]
+    pub fn wait(&self) -> Wait {
+        self.inner().exchange.wait.clone()
+    }
+
     /// Beats per minute, and whether the song plays. `None` before the first block.
     #[must_use]
     pub fn clock(&self) -> Option<(f32, bool)> {
@@ -617,6 +645,75 @@ impl State {
             lanes: Vec::new(),
             lanes_full: false,
             mute_all: self.mute_all,
+            wait: 0,
+            needs: 0,
+        }
+    }
+
+    /// How long this synth has to wait. See [`crate::wait`].
+    fn settle_wait(&mut self, inner: &Inner, cards: &[Arc<Card>], card: &mut Card) {
+        let load = |x: &AtomicU32| x.load(Relaxed);
+        let (buffer, rate) = (load(&inner.exchange.host_buffer), load(&inner.exchange.host_rate));
+        let before = inner.exchange.wait.frames();
+        if buffer == 0 {
+            inner.exchange.wait.set(0);
+            return;
+        }
+        let graph = Graph::new(cards);
+        let in_loop = graph.loop_of(inner.id);
+        let sources: Vec<_> = graph.sources(inner.id).filter(|id| !in_loop.contains(id)).collect();
+        let stands = self.song_stands(inner);
+        self.learn(&sources, rate, inner.exchange.frames.load(Relaxed), stands);
+
+        // One block, because the host may ask the source after us. The rest is for conversions of rates, and for
+        // workers that need a moment.
+        let usual = buffer + 192 * rate.div_ceil(48_000);
+        let of = |id: InstanceId| cards.iter().find(|c| c.id == id).map_or(0, |c| c.wait);
+        let needs = sources.iter().map(|id| of(*id) + usual + self.late.counted.get(id).unwrap_or(&0)).max();
+        card.needs = needs.map_or(0, whole).min(MAX_WAIT);
+        let others = cards.iter().filter(|c| c.id != inner.id && in_loop.contains(&c.id));
+        let wait = others.map(|c| c.needs).fold(card.needs, u32::max);
+        // Shorter only while the song stands: nobody needs it, and most hosts stumble over a new latency.
+        card.wait = if stands { wait } else { wait.max(before) };
+        inner.exchange.wait.set(card.wait);
+    }
+
+    fn song_stands(&mut self, inner: &Inner) -> bool {
+        let playing = f32::from_bits(inner.exchange.clock.load(Relaxed)) > 0.0;
+        let (now, frames) = (Instant::now(), inner.exchange.frames.load(Relaxed));
+        let (last, since) = self.late.frames.unwrap_or((frames, now));
+        let since = if last == frames { since } else { now };
+        self.late.frames = Some((frames, since));
+        !playing || now - since > Duration::from_millis(500)
+    }
+
+    /// Some hosts render tracks ahead, and some computers are slow. Then a source comes later than the wait covers.
+    fn learn(&mut self, sources: &[InstanceId], rate: u32, frame: u64, stands: bool) {
+        let Late { seen, lasting, counted, .. } = &mut self.late;
+        for map in [&mut *lasting, &mut *counted] {
+            map.retain(|id, _| sources.contains(id));
+        }
+        seen.retain(|id, _| sources.contains(id));
+        let mut worst = HashMap::new();
+        for (wire, wired) in &self.inputs {
+            let (state, delay, _) = wired.meter.get();
+            if state == RouteState::Live && wired.leaving.is_none() && sources.contains(&wire.source) {
+                let worst: &mut u32 = worst.entry(wire.source).or_default();
+                *worst = delay.max(*worst);
+            }
+        }
+        seen.retain(|id, _| worst.contains_key(id));
+        for (id, delay) in worst {
+            let (last, since) = seen.entry(id).or_insert((delay, frame));
+            if *last != delay {
+                (*last, *since) = (delay, frame);
+            } else if delay > 0 && frame - *since > u64::from(LASTING * rate) {
+                let total = counted.get(&id).unwrap_or(&0) + delay;
+                lasting.insert(id, total.min(MAX_LATE * rate.div_ceil(48_000)));
+            }
+        }
+        if stands {
+            counted.clone_from(lasting);
         }
     }
 
@@ -635,7 +732,8 @@ impl State {
         cards.push(Arc::new(own));
         cards.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
 
-        let desired = self.desired(&cards);
+        self.settle_wait(inner, &cards, &mut card);
+        let desired = self.desired(&cards, card.wait);
         let changed = self.settle_inputs(inner, desired, &mut card);
         let new_lanes = self.settle_outputs(inner, &cards, &mut card);
         self.send_plan(inner, changed, new_lanes);
@@ -653,7 +751,7 @@ impl State {
     }
 
     /// Every lane that should move a destination of this synth. The state is for those whose lane does not exist yet.
-    fn desired(&self, cards: &[Arc<Card>]) -> Vec<(Wire, Setting, RouteState)> {
+    fn desired(&self, cards: &[Arc<Card>], wait: u32) -> Vec<(Wire, Setting, RouteState)> {
         let silent = cards.iter().any(|c| c.mute_all);
         let wire = |route: &Route| {
             let dest = self.dests.iter().position(|d| d.as_ref().is_some_and(|d| d.id == route.to.port))?;
@@ -666,6 +764,7 @@ impl State {
                 curve: route.curve,
                 bipolar: source.bipolar,
                 control: source.rate == Rate::Control,
+                lead: i64::from(wait) - i64::from(if synth.id == route.to.instance { wait } else { synth.wait }),
             };
             let lane = synth.lanes.iter().find(|(port, _)| *port == source.id).map(|l| l.1);
             let wire = Wire { route: route.id, source: synth.id, port: source.id.clone(), lane, dest };
@@ -792,9 +891,19 @@ impl State {
             if wired.place == Place::New {
                 wired.place = Place::Sent;
             }
-            let Setting { gain, curve, bipolar, control } = wired.setting;
+            let Setting { gain, curve, bipolar, control, lead } = wired.setting;
             let meter = Arc::clone(&wired.meter);
-            plan.inputs.push(Input { key: wired.key, dest: wire.dest, gain, curve, bipolar, control, meter, line });
+            plan.inputs.push(Input {
+                key: wired.key,
+                dest: wire.dest,
+                gain,
+                curve,
+                bipolar,
+                control,
+                lead,
+                meter,
+                line,
+            });
         }
         // The source has closed its lane in this very moment. Try again next time.
         for wire in lost {

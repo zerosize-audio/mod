@@ -41,6 +41,8 @@ pub(crate) struct Line {
     /// Another offset that the song suggests, and for how many frames it has.
     doubt: (i64, f64),
     delay: i64,
+    /// Host frames by which we wait longer than the source's synth.
+    lead: i64,
     seen: i64,
     /// Frames that were missing since the source last moved.
     missing: i64,
@@ -62,6 +64,7 @@ impl Line {
             by_song: false,
             doubt: (0, 0.0),
             delay: 0,
+            lead: 0,
             seen: i64::MIN,
             missing: 0,
             stalled: 0.0,
@@ -79,6 +82,13 @@ impl Line {
     /// Look for the source again, because our own stream or format has changed.
     pub(crate) fn unlock(&mut self) {
         self.offset = None;
+    }
+
+    /// The plugins have begun to wait longer, or less.
+    pub(crate) fn set_lead(&mut self, lead: i64) {
+        if std::mem::replace(&mut self.lead, lead) != lead {
+            self.offset = None;
+        }
     }
 
     /// Fills `out` with the source, at the engine's rate. The state is `Waiting` or `OtherRate` if there is no signal.
@@ -150,7 +160,8 @@ impl Line {
 
     /// Finds the constant between the two streams.
     fn align(&mut self, head: &Head, now: &Now<'_>, control: bool, host_frames: f64) -> i64 {
-        let streams = (head.stream - now.stream).round() as i64;
+        // What we render now, we got `lead` frames earlier than the source got what it renders now.
+        let streams = (head.stream - now.stream).round() as i64 - self.lead;
         // Two hosts have two songs. Then the song says nothing about our streams.
         let by_song = (head.playing && now.playing)
             .then(|| ((head.stream - head.song) - (now.stream - now.song)).round() as i64)
@@ -160,7 +171,7 @@ impl Line {
             let again = (by_song - self.doubt.0).abs() <= ROUNDING;
             if (by_song - offset).abs() <= ROUNDING {
                 (self.doubt, self.by_song) = ((0, 0.0), true);
-            } else if !self.by_song || (again && self.doubt.1 > 0.1 * now.rate) {
+            } else if !self.by_song || (again && self.doubt.1 > 0.1 * now.rate + self.lead.abs() as f64) {
                 self.offset = None;
             } else {
                 self.doubt = (by_song, if again { self.doubt.1 } else { 0.0 } + host_frames);
@@ -178,7 +189,8 @@ impl Line {
         (self.offset, self.by_song) = (Some(offset), by_song.is_some());
         self.doubt = (0, 0.0);
         self.missing = 0;
-        self.delay = now.host_buffer + look + i64::from(head.trail);
+        // Whoever waits long enough is not late.
+        self.delay = (now.host_buffer + look + i64::from(head.trail) - self.lead).max(0);
         offset
     }
 

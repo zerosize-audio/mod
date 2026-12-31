@@ -80,7 +80,8 @@ pub struct Rack {
     song: f64,
 }
 
-pub const FORMAT: Format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 512, engine_buffer: 512 };
+pub const FORMAT: Format =
+    Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 512, engine_buffer: 512, waits: false };
 
 const NAMES: [(&str, &str); 10] = [
     ("HELIOSYN", "HELIOSYN 1"),

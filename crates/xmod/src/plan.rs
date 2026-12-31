@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
 };
 
-use crate::{Curve, input::Line, output::Publisher};
+use crate::{Curve, Wait, input::Line, output::Publisher};
 
 /// How a route is doing.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -61,6 +61,8 @@ pub(crate) struct Input {
     pub(crate) curve: Curve,
     pub(crate) bipolar: bool,
     pub(crate) control: bool,
+    /// Host frames by which this synth waits longer than the source's.
+    pub(crate) lead: i64,
     pub(crate) meter: Arc<Meter>,
     /// `None` if the engine already has it, from the plan before.
     pub(crate) line: Option<Line>,
@@ -113,6 +115,11 @@ pub(crate) struct Exchange {
     pub(crate) frames: AtomicU64,
     /// The host's tempo, negative while the song stands.
     pub(crate) clock: AtomicU32,
+    /// The host's longest block and sample rate, if the plugin can wait. 0 if not.
+    pub(crate) host_buffer: AtomicU32,
+    pub(crate) host_rate: AtomicU32,
+    /// Host frames by which the plugin has to delay its input.
+    pub(crate) wait: Wait,
 }
 
 impl Exchange {

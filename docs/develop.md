@@ -16,6 +16,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 | Tests | What they show |
 |---|---|
 | `xmod/tests/timing.rs` | The same output for any host order and block size; rates; loops; late and missing data |
+| `xmod/tests/waits.rs` | Synths that wait for their sources: chains, loops, late sources, and no wait without routes |
 | `xmod/tests/panel.rs` | Routes, UNDO, names, saved projects, copied tracks |
 | `xmod/tests/voices.rs` | How voices become one signal |
 | `xmod/tests/no_alloc.rs` | Rendering allocates nothing |

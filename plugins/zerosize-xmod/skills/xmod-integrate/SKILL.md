@@ -74,7 +74,7 @@ find signals that exist only in the machine's memory.
 2. `ports!` and `Modulate`, as in [references/native.md](references/native.md).
 3. The synth's place in the studio: copy [templates/seat.rs](templates/seat.rs). It covers projects that load late, undo in the
    host, and copies of a track.
-4. The clock, and the thread that renders: [references/timing.md](references/timing.md).
+4. The clock, the thread that renders, and the wait that puts routes on time: [references/timing.md](references/timing.md).
 5. Four macros as host parameters `macro1` to `macro4`, 0 to 1, given to `Engine::render`. If the host's notes have no velocity,
    send 1.
 6. A way to give the plugin another studio in tests. The plugin's **existing** tests may set up audio too, and would then join
@@ -88,7 +88,8 @@ the clone and without routes. If it is clearly slower, see "Speed" in [reference
 
 Copy [templates/conformance.rs](templates/conformance.rs). It runs `zerosize_xmod::conformance` on a patch in which every port
 matters, also in feedback loops. Then test what it cannot know: that one instance moves another, that two that modulate
-each other stay within limits and go on playing once their routes are muted, that a project comes back with its routes, and
+each other stay within limits and go on playing once their routes are muted, that the plugin reports a longer latency only
+while a route moves it and plays its notes exactly that much later, that a project comes back with its routes, and
 that the plugin's own render thread uses the engine.
 
 One patch cannot always use every port: there is one effect in a slot, and an oscillator has one mode. Add more patches with

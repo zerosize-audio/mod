@@ -8,7 +8,7 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 
-use zerosize_xmod::{Clock, Engine, Format, Modulate, Note, Panel, Studio, SynthInfo};
+use zerosize_xmod::{Clock, Engine, Format, Modulate, Note, Panel, Studio, SynthInfo, Wait};
 
 /// What the renderer needs to take part.
 enum Wiring<M: Modulate> {
@@ -73,6 +73,12 @@ impl<M: Modulate> Seat<M> {
     /// The synth leaves the studio when the last clone of this is dropped, so nobody may keep one.
     pub fn panel(&self) -> Option<Panel> {
         self.state().panel.clone()
+    }
+
+    /// How long the plugin has to delay its input: see `timing.md`. Ask after every [`Self::prepare`] and give it to the
+    /// audio thread, which must not wait for the lock here.
+    pub fn wait(&self) -> Wait {
+        self.state().panel.as_ref().map(Panel::wait).unwrap_or_default()
     }
 }
 

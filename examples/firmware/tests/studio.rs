@@ -4,7 +4,8 @@ use example_firmware::Instrument;
 use example_native::Native;
 use zerosize_xmod::{Address, Clock, Engine, Format, Modulate, Panel, Studio, SynthInfo};
 
-const FORMAT: Format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 256, engine_buffer: 256 };
+const FORMAT: Format =
+    Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 256, engine_buffer: 256, waits: false };
 
 fn render<M: Modulate>(engine: &mut Engine<M>, synth: &mut M, song: f64, out: &mut Vec<f32>) {
     let (mut l, mut r) = ([0.0; 256], [0.0; 256]);

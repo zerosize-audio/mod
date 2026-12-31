@@ -206,6 +206,12 @@ pub struct Card {
     pub lanes_full: bool,
     /// Somebody pressed MUTE ALL ROUTES here.
     pub mute_all: bool,
+    /// Host frames by which it delays its own input, so that its routes arrive on time.
+    #[serde(default)]
+    pub wait: u32,
+    /// The wait that its own routes from outside a loop ask for.
+    #[serde(default)]
+    pub needs: u32,
 }
 
 /// Reads what this version knows, and skips items from a newer one: a port with a new unit, a route with a new curve.
@@ -244,6 +250,8 @@ impl Card {
         self.routes.retain(|r| r.to.instance == self.id);
         self.routes.truncate(crate::MAX_ROUTES);
         self.routes = self.routes.into_iter().map(Route::sanitized).collect();
+        self.wait = self.wait.min(crate::MAX_WAIT);
+        self.needs = self.needs.min(crate::MAX_WAIT);
         self
     }
 }

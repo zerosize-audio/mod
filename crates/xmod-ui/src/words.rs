@@ -73,7 +73,10 @@ pub(crate) fn state(is_muted: bool, status: Option<&RouteStatus>) -> (&'static s
         RouteState::OtherRate => ("NO SOUND", "OTHER RATE", true),
         RouteState::NoLane => ("SOURCE FULL", "64 IN USE", true),
     };
-    let delay = status.filter(|_| text == "LIVE").map(|s| format!("{} SAMPLES", s.delay));
+    let delay = status.filter(|_| text == "LIVE").map(|s| match s.delay {
+        0 => "ON TIME".into(),
+        n => format!("{n} SAMPLES LATE"),
+    });
     (text, delay.unwrap_or_else(|| detail.into()), is_bad)
 }
 

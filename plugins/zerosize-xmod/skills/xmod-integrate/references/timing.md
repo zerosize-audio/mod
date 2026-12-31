@@ -4,8 +4,25 @@ The SDK lines synths up by **song position**. Give `Engine::render` the position
 host frames, and the SDK does the rest: other sample rates, other buffer sizes, lost blocks.
 
 `Format` has both rates and both block lengths. `host_buffer` decides how late a route is, so give the host's real maximum.
-Every route is one host buffer late, or
-a little more after a conversion of rates, also when a synth modulates itself.
+
+## Waiting for the sources
+
+A source is only known after it was rendered, so a synth that is modulated has to run a little behind. It **waits**: it
+delays its input by `Wait::frames()` host frames and adds them to the latency it reports. The host starts the track earlier,
+and notes and modulation are both on time. Without incoming routes the wait is 0 and nothing may change, to the last bit.
+
+Every time the host prepares the plugin, after `Seat::prepare`, get the `Wait` from `Seat::wait` and keep it for the audio
+thread. It is no `Panel`, so the synth can still leave the studio. Then, there and at the start of every buffer:
+
+1. `let frames = wait.frames();` It neither locks nor allocates. Use this one value for the whole buffer.
+2. Report `own latency + wait`. Most frameworks tell the host only if the number has changed. Check yours.
+3. Make **everything** from the host that late: notes, controllers, clock ticks, parameters that become messages, and audio
+   inputs. What the user does in the editor needs no wait.
+4. Give `Clock` the position of the *delayed* input. With a worker that happens by itself, see below.
+
+Then set `waits: true` in `Format`. With `false` the synth still works, but every route is a buffer late.
+
+`wait` only gets shorter while the song stands, but then an event can become due before an older one. Keep their order.
 
 ## The synth renders on the host's audio thread
 
@@ -15,15 +32,33 @@ use zerosize_xmod::{Clock, Engine, Modulate};
 /// `position` is `None` if the host does not say.
 fn process<S: Modulate>(
     engine: &mut Engine<S>, synth: &mut S, position: Option<i64>, tempo: Option<f64>, playing: bool,
-    macros: [f32; 4], [left, right]: [&mut [f32]; 2],
+    macros: [f32; 4], wait: u32, [left, right]: [&mut [f32]; 2],
 ) {
     let clock = Clock {
-        song: position.unwrap_or(0) as f64,
+        song: position.unwrap_or(0) as f64 - f64::from(wait),
         playing: playing && position.is_some(),
         tempo: tempo.unwrap_or(120.0),
     };
     engine.render(synth, clock, &[], macros, [left, right]);
 }
+```
+
+`Later` holds events back until they are due, and `LateInput` delays an audio input:
+
+```rust
+use zerosize_xmod::{LateInput, Later};
+
+// Made once, before audio starts.
+let (mut events, mut input) = (Later::new(1024), LateInput::new());
+# let (wait, buffer, now) = (704, 512, 0u64);
+// `now` counts the host's frames. Take all events of the buffer first ...
+events.push(now + 100 + u64::from(wait), [0x90, 60, 100]).ok();
+// ... then play those that are due in it, each at its frame.
+while let Some((due, message)) = events.pop_before(now + buffer) {
+    let offset = due.saturating_sub(now);
+#   let _ = (offset, message);
+}
+let late = input.next([0.5, 0.5], wait);
 ```
 
 If the plugin splits a buffer at events, add the frames that are done to `song`, and give each piece only the notes that
@@ -53,18 +88,20 @@ impl Moment {
 # assert_eq!((moment.at(110, 2.0).song, moment.at(90, 2.0).song), (1020.0, 980.0));
 ```
 
-- **Audio thread**, once per buffer: `frame` = frames taken from the ring so far + the frames that the ring keeps full.
+- **Audio thread**, once per buffer: `frame` = frames taken from the ring so far + the frames that the ring keeps full +
+  `wait` × engine rate / host rate. Use the same `frame` as the start of the buffer for all events.
 - **Worker**, once per chunk: count the frames it has rendered, and give `at(that count)` to the engine.
 - Send the macros the same way.
 - A resampler makes the count jump by a frame or two. That is harmless: the SDK ignores differences up to 16 frames.
-- The queue must be long enough for one more message per host buffer.
+- The queue must be long enough for one more message per host buffer, during `MAX_WAIT` frames: the worker sees each one
+  only when it is due. Audio inputs still need `LateInput`.
 
 `Engine::prepare` allocates, so call it on the worker, or before audio starts, never in `process`.
 
 ## Loops
 
 A synth can modulate itself, two can modulate each other, and rings can be of any size. **There is nothing to detect,
-forbid or sort.** Every route has a fixed delay and no synth waits for another, so a loop is an echo of known length and
+forbid or sort.** Inside a loop every route keeps a fixed delay, so it is an echo of known length and
 comes out the same every time. Its shortest period is one host buffer.
 
 The SDK keeps what arrives within `max_depth`: it clamps, and `Unit::Sample` saturates softly. The rest is up to the synth:

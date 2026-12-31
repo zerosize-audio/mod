@@ -89,7 +89,8 @@ pub struct Slot {
 }
 
 pub const INFO: SynthInfo = SynthInfo { name: "PROBE", version: "1" };
-pub const FORMAT: Format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 512, engine_buffer: 512 };
+pub const FORMAT: Format =
+    Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 512, engine_buffer: 512, waits: false };
 
 impl Slot {
     pub fn new(studio: &Studio, format: Format) -> Self {

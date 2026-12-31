@@ -102,7 +102,7 @@ the skill is corrected first, then the synth.
 
 ## Step 7. Depth
 
-Voice-to-voice routes, Aligned mode, scenes, host-bus link. Then a guide for third-party plugins, tested with the skill on
+Voice-to-voice routes, scenes, host-bus link. Then a guide for third-party plugins, tested with the skill on
 a plugin that does not use `zerosize-ui`.
 
 ## Where the work lands

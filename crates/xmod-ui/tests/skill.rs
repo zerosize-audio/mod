@@ -9,7 +9,8 @@ use seat::Seat;
 use zerosize_xmod::{Clock, Format, Studio, SynthInfo};
 
 const INFO: SynthInfo = SynthInfo { name: "NATIVE", version: "1" };
-const FORMAT: Format = Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 64, engine_buffer: 64 };
+const FORMAT: Format =
+    Format { host_rate: 48_000.0, engine_rate: 48_000.0, host_buffer: 64, engine_buffer: 64, waits: false };
 
 #[test]
 fn a_seat_follows_the_host() {

@@ -11,7 +11,7 @@
 //!     studio.join(&SynthInfo { name: "VXT", version: "1.0" }, saved);
 //!
 //! // When the host sets up audio:
-//! engine.prepare(Format { host_rate: 48_000.0, engine_rate: 44_100.0, host_buffer: 512, engine_buffer: 32 });
+//! engine.prepare(Format { host_rate: 48_000.0, engine_rate: 44_100.0, host_buffer: 512, engine_buffer: 32, waits: true });
 //!
 //! // On the audio thread:
 //! let (mut left, mut right) = ([0.0; 32], [0.0; 32]);
@@ -38,6 +38,7 @@ mod panel;
 mod plan;
 mod port;
 mod route;
+mod wait;
 
 pub use block::ModBlock;
 pub use engine::{Clock, Engine, Format, Note};
@@ -47,3 +48,4 @@ pub use panel::{ConnectError, MAX_LANES, MAX_ROUTES, Panel, RouteStatus, Studio,
 pub use plan::RouteState;
 pub use port::{DestInfo, Fold, Modulate, PortId, Ports, Rate, Scope, Share, SourceInfo, Unit, Voice};
 pub use route::{Address, Card, DestCard, Edit, InstanceId, Route, RouteId, SourceCard};
+pub use wait::{LateInput, Later, MAX_WAIT, Wait};

@@ -57,7 +57,9 @@ fn create<S: Modulate>(saved: Option<&str>) -> (Engine<S>, Panel) {
 
 /// When the host sets the sample rate and buffer size.
 fn prepare<S: Modulate>(engine: &mut Engine<S>, host_rate: f64, host_buffer: usize) {
-    engine.prepare(Format { host_rate, engine_rate: host_rate, host_buffer, engine_buffer: host_buffer });
+    // `waits` is for a plugin that delays its input by `Panel::wait` and reports it as latency. Then routes are on time.
+    let waits = false;
+    engine.prepare(Format { host_rate, engine_rate: host_rate, host_buffer, engine_buffer: host_buffer, waits });
 }
 
 /// On the thread that renders, instead of calling the synth. `song` is the position in host frames.

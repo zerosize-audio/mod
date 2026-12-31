@@ -1,0 +1,223 @@
+//! A synth that is modulated waits for its sources, and says so. Then nothing is late.
+
+mod common;
+use common::*;
+use zerosize_xmod::*;
+
+const WAITING: Format = Format { waits: true, ..FORMAT };
+/// One block and the reserve, in steps of 64.
+const HOP: u32 = 704;
+
+/// A plugin that does what [`Panel::wait`] says. Returns the wait.
+fn render(slot: &mut Slot, frames: usize, song: f64, playing: bool) -> u32 {
+    let wait = slot.panel.wait().frames();
+    slot.render(frames, Clock { song: song - f64::from(wait), playing, tempo: 120.0 });
+    wait
+}
+
+fn studio(count: usize, routes: &[(usize, usize)]) -> Vec<Slot> {
+    let studio = Studio::loopback();
+    let slots: Vec<_> = (0..count).map(|_| Slot::new(&studio, WAITING)).collect();
+    connect(&slots, routes);
+    slots
+}
+
+fn connect(slots: &[Slot], routes: &[(usize, usize)]) {
+    for (from, to) in routes {
+        let (from, to) = (&slots[*from], &slots[*to]);
+        to.panel.connect(from.port("audio"), to.port("audio_in"), 1.0).unwrap();
+        to.panel.connect(from.port("control"), to.port("control_in"), 1.0).unwrap();
+    }
+    // A chain gets longer from one synth to the next.
+    (0..4).for_each(|_| settle(slots));
+}
+
+/// Plays in random order and blocks, and works in the background as well.
+fn play_wildly(slots: &mut [Slot], song: &mut f64, frames: usize, random: &mut Random) {
+    let mut done = 0;
+    while done < frames {
+        let cycle = (1 + random.below(512) as usize).min(frames - done);
+        settle(slots);
+        let (first, count) = (random.below(slots.len() as u64) as usize, slots.len());
+        for i in 0..count {
+            render(&mut slots[(first + i) % count], cycle, *song, true);
+        }
+        *song += cycle as f64;
+        done += cycle;
+    }
+}
+
+fn waits(slots: &[Slot]) -> Vec<u32> {
+    slots.iter().map(|s| s.panel.wait().frames()).collect()
+}
+
+/// How late the audio of each synth is, by the routes that it stores.
+fn delays(slot: &Slot) -> Vec<(RouteState, u32)> {
+    let all = slot.panel.status().into_iter().filter(|s| s.synth == slot.panel.id() && s.dest == "audio_in");
+    all.map(|s| (s.state, s.delay)).collect()
+}
+
+/// Every sample arrives with the sample of the same moment of the song.
+fn assert_on_time(slots: &[Slot], from: usize, to: usize, start: usize) {
+    let (source, receiver) = (slots[from].panel.wait().frames(), slots[to].panel.wait().frames());
+    for f in start as u64..slots[to].out.len() as u64 {
+        let [audio, control] = slots[to].out[f as usize];
+        let then = f + u64::from(source) - u64::from(receiver);
+        assert_eq!(audio, noise(then), "{from} to {to}, frame {f}");
+        assert!((control - slow(then)).abs() < 1e-6, "{from} to {to}, frame {f}");
+    }
+}
+
+#[test]
+fn a_chain_is_on_time_in_any_order() {
+    for seed in 1..=20 {
+        let mut slots = studio(3, &[(0, 1), (1, 2)]);
+        assert_eq!(waits(&slots), [0, HOP, 2 * HOP], "only who receives waits");
+        play_wildly(&mut slots, &mut 0.0, 40_000, &mut Random(seed));
+        for (from, to) in [(0, 1), (1, 2)] {
+            assert_eq!(delays(&slots[to]), [(RouteState::Live, 0)], "seed {seed}");
+            assert_on_time(&slots, from, to, 12_000);
+        }
+    }
+}
+
+#[test]
+fn the_longest_way_counts() {
+    let slots = studio(3, &[(0, 1), (1, 2), (0, 2)]);
+    assert_eq!(waits(&slots), [0, HOP, 2 * HOP]);
+}
+
+#[test]
+fn a_loop_stays_late_but_waits_for_the_others() {
+    // 0 moves 1, which is in a loop with 2.
+    let mut slots = studio(3, &[(0, 1), (1, 2)]);
+    connect(&slots, &[(2, 1)]);
+    for slot in &slots {
+        slot.panel.tick();
+    }
+    // The loop was a chain before. While nothing plays, a wait may get shorter.
+    assert_eq!(waits(&slots), [0, HOP, HOP]);
+    play_wildly(&mut slots, &mut 0.0, 40_000, &mut Random(5));
+    let mut late: Vec<_> = delays(&slots[1]).iter().map(|d| d.1).collect();
+    late.sort_unstable();
+    assert_eq!(late, [0, 512]);
+    assert_eq!(delays(&slots[2]), [(RouteState::Live, 512)]);
+    assert_eq!(waits(&slots), [0, HOP, HOP]);
+    // On its own a loop does not wait: it would gain nothing.
+    assert_eq!(waits(&studio(2, &[(0, 1), (1, 0), (1, 1)])), [0, 0]);
+}
+
+#[test]
+fn without_routes_nobody_waits() {
+    let mut slots = studio(3, &[(0, 1)]);
+    let (route, song) = (slots[1].panel.routes(), &mut 0.0);
+    assert_eq!(waits(&slots), [0, HOP, 0]);
+    // Muted while the song plays: the latency stays, so that the host does not stumble.
+    play_wildly(&mut slots, song, 12_000, &mut Random(3));
+    slots[2].panel.mute_all(true);
+    play_wildly(&mut slots, song, 12_000, &mut Random(3));
+    assert_eq!(waits(&slots), [0, HOP, 0]);
+    let stop = |slots: &mut [Slot]| {
+        for slot in &mut *slots {
+            render(slot, 512, 0.0, false);
+        }
+        settle(slots);
+    };
+    stop(&mut slots);
+    assert_eq!(waits(&slots), [0, 0, 0]);
+    slots[2].panel.mute_all(false);
+    settle(&slots);
+    assert_eq!(waits(&slots), [0, HOP, 0]);
+    // One muted route is no route either.
+    for r in &route {
+        slots[1].panel.put(Route { muted: true, ..r.clone() }).unwrap();
+    }
+    settle(&slots);
+    assert_eq!(waits(&slots), [0, 0, 0]);
+    for r in &route {
+        slots[1].panel.put(r.clone()).unwrap();
+    }
+    settle(&slots);
+    assert_eq!(waits(&slots), [0, HOP, 0]);
+    for r in &route {
+        slots[1].panel.remove(r.id);
+    }
+    settle(&slots);
+    assert_eq!(waits(&slots), [0, 0, 0]);
+}
+
+#[test]
+fn a_synth_that_cannot_wait_is_late_as_before() {
+    let studio = Studio::loopback();
+    let mut slots: Vec<_> = [WAITING, FORMAT, WAITING].map(|f| Slot::new(&studio, f)).into();
+    connect(&slots, &[(0, 1), (1, 2)]);
+    assert_eq!(waits(&slots), [0, 0, HOP]);
+    play_wildly(&mut slots, &mut 0.0, 40_000, &mut Random(9));
+    assert_eq!([delays(&slots[1]), delays(&slots[2])], [[(RouteState::Live, 512)], [(RouteState::Live, 0)]]);
+    assert_on_time(&slots, 1, 2, 12_000);
+}
+
+#[test]
+fn a_route_that_comes_while_the_song_plays_is_on_time_soon() {
+    let mut slots = studio(2, &[]);
+    let song = &mut 0.0;
+    play_wildly(&mut slots, song, 20_000, &mut Random(4));
+    assert_eq!(waits(&slots), [0, 0]);
+    connect(&slots, &[(0, 1)]);
+    assert_eq!(waits(&slots), [0, HOP]);
+    play_wildly(&mut slots, song, 30_000, &mut Random(4));
+    assert_eq!(delays(&slots[1]), [(RouteState::Live, 0)]);
+    assert_on_time(&slots, 0, 1, 35_000);
+}
+
+#[test]
+fn a_source_that_is_always_late_is_waited_for_after_the_song() {
+    let mut slots = studio(2, &[(0, 1)]);
+    let mut song = 0.0;
+    // The host has the receiver three blocks ahead.
+    for _ in 0..3 {
+        render(&mut slots[1], 512, song, true);
+        song += 512.0;
+    }
+    let mut run = |slots: &mut [Slot], playing| {
+        for _ in 0..400 {
+            render(&mut slots[0], 512, song - 1536.0, playing);
+            render(&mut slots[1], 512, song, playing);
+            song += 512.0;
+            settle(slots);
+        }
+    };
+    run(&mut slots, true);
+    assert_eq!(waits(&slots), [0, HOP], "never while it plays");
+    let (state, delay) = delays(&slots[1])[0];
+    assert!(state == RouteState::Live && delay > 0);
+    render(&mut slots[1], 512, 0.0, false);
+    settle(&slots);
+    let longer = slots[1].panel.wait().frames();
+    assert!(longer >= HOP + delay && longer < HOP + delay + 128, "{longer}");
+    run(&mut slots, true);
+    assert_eq!(delays(&slots[1]), [(RouteState::Live, 0)]);
+    assert_eq!(slots[1].panel.wait().frames(), longer);
+}
+
+#[test]
+fn a_ring_of_waits_does_not_grow() {
+    // Every synth moves every other one. All are in one loop.
+    let all: Vec<_> = (0..4).flat_map(|a| (0..4).map(move |b| (a, b))).collect();
+    let mut slots = studio(4, &all);
+    for _ in 0..50 {
+        settle(&slots);
+    }
+    assert_eq!(waits(&slots), [0; 4]);
+    play_wildly(&mut slots, &mut 0.0, 5_000, &mut Random(8));
+    assert_eq!(waits(&slots), [0; 4]);
+}
+
+#[test]
+fn a_long_chain_ends_at_the_limit() {
+    let chain: Vec<_> = (0..23).map(|i| (i, i + 1)).collect();
+    let slots = studio(24, &chain);
+    (0..6).for_each(|_| settle(&slots));
+    assert_eq!(slots[2].panel.wait().frames(), 2 * HOP);
+    assert_eq!(slots[23].panel.wait().frames(), MAX_WAIT);
+}
