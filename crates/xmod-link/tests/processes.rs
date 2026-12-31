@@ -331,7 +331,10 @@ fn a_deleted_folder_only_costs_the_connection() {
     b.ask(&format!("connect {id} {target}"));
     b.expect("heard", "0.25");
     let saved = [&mut a, &mut b].map(|synth| synth.ask("save"));
-    std::fs::remove_dir_all(&folder).unwrap();
+    // The synths may add a file while we delete.
+    while folder.exists() {
+        std::fs::remove_dir_all(&folder).ok();
+    }
     b.expect("synths", "1");
     a.expect("synths", "1");
     b.ask("routes");
