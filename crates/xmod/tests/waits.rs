@@ -1,5 +1,7 @@
 //! A synth that is modulated waits for its sources, and says so. Then nothing is late.
 
+use std::time::{Duration, Instant};
+
 mod common;
 use common::*;
 use zerosize_xmod::*;
@@ -241,4 +243,57 @@ fn a_project_has_its_latency_before_the_other_synths_are_there() {
     assert_eq!(waits(&slots), [0, HOP]);
     play_wildly(&mut slots, &mut 0.0, 20_000, &mut Random(2));
     assert_eq!(delays(&slots[1]), [(RouteState::Live, 0)]);
+}
+
+/// The source renders on a worker that is sometimes slow, and the host takes no notice.
+fn bounce(offline: bool, blocks: usize, stops_after: usize) -> (Slot, Duration) {
+    let mut slots = studio(2, &[(0, 1)]);
+    let (mut receiver, mut source) = (slots.pop().unwrap(), slots.pop().unwrap());
+    receiver.engine.set_offline(offline);
+    // The first block tells the receiver that there is a source at all.
+    render(&mut source, 512, 0.0, true);
+    let (to_worker, jobs) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut random = Random(7);
+        for song in jobs {
+            if random.below(4) == 0 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            render(&mut source, 512, song, true);
+        }
+        source
+    });
+    let began = Instant::now();
+    for block in 0..blocks {
+        let song = (block * 512) as f64;
+        if (1..stops_after).contains(&block) {
+            to_worker.send(song).unwrap();
+        }
+        render(&mut receiver, 512, song, true);
+    }
+    let time = began.elapsed();
+    drop(to_worker);
+    drop(worker.join().unwrap());
+    (receiver, time)
+}
+
+#[test]
+fn a_bounce_misses_nothing() {
+    let (receiver, _) = bounce(true, 400, 400);
+    assert_eq!(delays(&receiver), [(RouteState::Live, 0)]);
+    let wait = u64::from(receiver.wait.frames());
+    for f in 12_000..receiver.out.len() as u64 {
+        assert_eq!(receiver.out[f as usize][0], noise(f - wait), "frame {f}");
+    }
+    // The same without waiting: the test would notice.
+    let (receiver, _) = bounce(false, 400, 400);
+    assert!((12_000..receiver.out.len()).any(|f| receiver.out[f][0] != noise(f as u64 - wait)));
+}
+
+#[test]
+fn a_bounce_does_not_hang_on_a_source_that_stops() {
+    let (receiver, time) = bounce(true, 400, 50);
+    assert_eq!(receiver.out.last().unwrap()[0], 0.0);
+    // Audio and control are waited for once each.
+    assert!(time < Duration::from_secs(3), "{time:?}");
 }

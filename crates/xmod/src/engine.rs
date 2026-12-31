@@ -58,11 +58,13 @@ impl Note {
 
 /// Renders a synth with its modulation. Move it to the thread that renders.
 ///
-/// After [`prepare`](Self::prepare) it never waits for another thread and never allocates.
+/// After [`prepare`](Self::prepare) it never allocates, and never waits for another thread unless it is
+/// [offline](Self::set_offline).
 pub struct Engine<M: Modulate> {
     exchange: Arc<Exchange>,
     plan: Plan,
     format: Option<Format>,
+    offline: bool,
     /// Host frames before the current format, and engine frames since.
     stream: (f64, u64),
     buffers: Buffers,
@@ -85,6 +87,7 @@ impl<M: Modulate> Engine<M> {
             exchange,
             plan: Plan::default(),
             format: None,
+            offline: false,
             stream: (0.0, 0),
             buffers: Buffers::new::<M>(0),
             dests: M::Dest::ALL.iter().map(|d| M::dest(*d).shared()).collect(),
@@ -129,6 +132,12 @@ impl<M: Modulate> Engine<M> {
         self.plan.inputs.iter_mut().filter_map(|i| i.line.as_mut()).for_each(Line::unlock);
         self.plan.outputs.iter_mut().filter_map(|o| o.publisher.as_mut()).for_each(Publisher::restart);
         self.format = Some(format);
+    }
+
+    /// Whether the host bounces, which it does as fast as it can. Then [`render`](Self::render) waits for a source that is not
+    /// ready, up to half a second, so that the bounce sounds like the song. Otherwise it never waits.
+    pub const fn set_offline(&mut self, offline: bool) {
+        self.offline = offline;
     }
 
     fn host_stream(&self) -> f64 {
@@ -196,6 +205,7 @@ impl<M: Modulate> Engine<M> {
             rate: format.host_rate,
             ratio: format.host_rate / format.engine_rate,
             host_buffer: format.host_buffer as i64,
+            offline: self.offline,
             sinc: self.from_host.as_ref(),
         };
         Self::receive(

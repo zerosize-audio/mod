@@ -104,6 +104,12 @@ impl Moment {
 
 `Engine::prepare` allocates, so call it on the worker, or before audio starts, never in `process`.
 
+## Bounces
+
+An offline bounce runs as fast as it can, so a source's worker can fall behind the receiver. Tell the engine with
+`Engine::set_offline(true)` when the host's render mode is offline, and with `false` when it is not. `render` then waits for a
+source that is not ready. The plugin itself has to wait for its own worker too, or the bounce has gaps without XMOD already.
+
 ## Loops
 
 A synth can modulate itself, two can modulate each other, and rings can be of any size. **There is nothing to detect,

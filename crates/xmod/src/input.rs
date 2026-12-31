@@ -4,6 +4,8 @@
 //! Two plugins of one song differ by a constant number of frames, however often the song loops or jumps. The song
 //! position is used once, to find that constant.
 
+use std::time::{Duration, Instant};
+
 use crate::{
     link::{CHUNK, CONTROL_STEP, Chunk, Head, LaneReader},
     math::{Glide, Sinc, sane_sample},
@@ -15,6 +17,9 @@ const MAX_DELAY: i64 = 16_384;
 
 /// Plugins that convert rates round their song position. Smaller differences than this mean nothing.
 const ROUNDING: i64 = 16;
+
+/// A bounce waits this long for a source that has stopped.
+const PATIENCE: Duration = Duration::from_millis(500);
 
 /// Where the receiver is, and what it needs to convert.
 pub(crate) struct Now<'a> {
@@ -28,6 +33,7 @@ pub(crate) struct Now<'a> {
     pub(crate) ratio: f64,
     /// The longest block the host may ask for.
     pub(crate) host_buffer: i64,
+    pub(crate) offline: bool,
     pub(crate) sinc: Option<&'a Sinc>,
 }
 
@@ -47,6 +53,8 @@ pub(crate) struct Line {
     /// Frames that were missing since the source last moved.
     missing: i64,
     stalled: f64,
+    /// A bounce has waited for the source in vain.
+    gave_up: bool,
     chunk: Chunk,
     last: f32,
     presence: Glide,
@@ -68,6 +76,7 @@ impl Line {
             seen: i64::MIN,
             missing: 0,
             stalled: 0.0,
+            gave_up: false,
             chunk: Chunk::EMPTY,
             last: 0.0,
             presence,
@@ -106,7 +115,7 @@ impl Line {
             } else if self.missing > 0 {
                 self.offset = None;
             }
-            (self.missing, self.stalled) = (0, 0.0);
+            (self.missing, self.stalled, self.gave_up) = (0, 0.0, false);
         }
         let host_frames = out.len() as f64 * now.ratio;
         let offset = self.align(&head, now, control, host_frames);
@@ -124,7 +133,8 @@ impl Line {
         if first * (step as i64) < head.start {
             return RouteState::Waiting;
         }
-        let missing = (last + 1) * step as i64 - head.end;
+        let needed = (last + 1) * step as i64;
+        let missing = needed - if now.offline { self.wait_for(needed, &head) } else { head.end };
         let window = &mut window[..(last + 1 - first) as usize];
         if missing > 0 || !self.read(first, window) {
             if missing <= 0 || self.delay > MAX_DELAY {
@@ -156,6 +166,24 @@ impl Line {
             *y = value * self.presence.next();
         }
         RouteState::Live
+    }
+
+    /// A bounce runs as fast as it can, and a source that renders on a worker may need a moment. Returns where its data
+    /// ends then.
+    fn wait_for(&mut self, needed: i64, head: &Head) -> i64 {
+        let began = Instant::now();
+        let mut end = head.end;
+        while end < needed && !self.gave_up {
+            std::thread::sleep(Duration::from_micros(100));
+            match self.reader.head().filter(Head::is_plausible) {
+                Some(new) if new.end >= end => end = new.end,
+                _ => self.gave_up = true,
+            }
+            // It may have stopped for good. Once it moves again, it is waited for again.
+            self.gave_up |= began.elapsed() > PATIENCE;
+        }
+        self.seen = end;
+        end
     }
 
     /// Finds the constant between the two streams.
