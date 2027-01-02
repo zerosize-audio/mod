@@ -9,8 +9,12 @@ pub mod ui;
 
 use std::sync::Arc;
 
-use nice_plug::prelude::*;
+use nice_plug::{
+    midi::{Channel, Key, VoiceID},
+    prelude::*,
+};
 use zerosize_xmod::Note;
+use zerosize_xmod_modules::Controller;
 
 use params::XmodParams;
 use player::{Player, Song};
@@ -48,6 +52,32 @@ fn note<S>(event: &NoteEvent<S>, mut play: impl FnMut(Note)) {
     }
 }
 
+/// What a host's event moves, and how far: from −1 to 1 for the pitch wheel, from 0 to 1 for the others. All channels
+/// count as one.
+fn control<S>(event: &NoteEvent<S>) -> Option<(Controller, f32)> {
+    match *event {
+        NoteEvent::MidiPitchBend { value, .. } => Some((Controller::Bend, 2.0 * value - 1.0)),
+        NoteEvent::MidiChannelPressure { pressure, .. } => Some((Controller::Pressure, pressure)),
+        NoteEvent::MidiCC { cc, value, .. } if cc < 128 => Some((Controller::Cc(cc), value)),
+        _ => None,
+    }
+}
+
+/// One of our notes for the host.
+const fn event<S>(note: Note) -> NoteEvent<S> {
+    let voice_id = VoiceID::Wildcard;
+    match note {
+        Note::On { frame: timing, key, channel, velocity } => {
+            let (channel, key) = (Channel::Number(channel), Key::Number(key));
+            NoteEvent::NoteOn { timing, voice_id, channel, key, velocity }
+        }
+        Note::Off { frame: timing, key, channel } => {
+            let (channel, key) = (Channel::Number(channel), Key::Number(key));
+            NoteEvent::NoteOff { timing, voice_id, channel, key, velocity: 0.0 }
+        }
+    }
+}
+
 impl Plugin for Xmod {
     const NAME: &'static str = "XMOD";
     const VENDOR: &'static str = "Zerosize Audio";
@@ -58,9 +88,13 @@ impl Plugin for Xmod {
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
         main_input_channels: None,
         main_output_channels: Some(new_nonzero_u32(2)),
+        // What FOLLOW hears.
+        aux_input_ports: &[new_nonzero_u32(2)],
+        names: PortNames { aux_inputs: &["Sidechain"], ..PortNames::const_default() },
         ..AudioIOLayout::const_default()
     }];
-    const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
+    const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
+    const MIDI_OUTPUT: MidiConfig = MidiConfig::Basic;
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
     type Editor = ui::Resizable;
@@ -99,7 +133,7 @@ impl Plugin for Xmod {
     fn process(
         &mut self,
         buffer: &mut Buffer,
-        _aux: &mut AuxiliaryBuffers,
+        aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         let wait = self.player.wait();
@@ -109,6 +143,9 @@ impl Plugin for Xmod {
         }
         while let Some(event) = context.next_event() {
             note(&event, |note| self.player.note(note));
+            if let Some((controller, value)) = control(&event) {
+                self.player.control(event.timing(), controller, value);
+            }
         }
         let transport = context.transport();
         let at = transport.pos_samples().filter(|_| transport.playing).map(|s| (s as f64, transport.pos_beats()));
@@ -119,8 +156,16 @@ impl Plugin for Xmod {
             bar: signature.map_or(4.0, |(n, d)| f64::from(n) * 4.0 / f64::from(d.max(1))),
         };
         let [left, right] = buffer.as_slice() else { return ProcessStatus::Error("needs stereo") };
-        if !self.player.process(song, [left, right]) {
+        let side = aux.inputs.first_mut().and_then(|side| match side.as_slice() {
+            [left, right] => Some([&**left, &**right]),
+            _ => None,
+        });
+        if !self.player.process(song, side, [left, right]) {
             return ProcessStatus::Error("not activated");
+        }
+        for note in self.player.host_notes() {
+            // There is room for far more notes than can come at once.
+            context.try_send_event(event(note)).ok();
         }
         // Some hosts stop a plugin that is silent, and others would stand still with it.
         ProcessStatus::KeepAlive

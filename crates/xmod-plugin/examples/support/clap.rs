@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{
-    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, CLAP_EVENT_TRANSPORT, CLAP_TRANSPORT_HAS_BEATS_TIMELINE,
-    CLAP_TRANSPORT_HAS_SECONDS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO, CLAP_TRANSPORT_HAS_TIME_SIGNATURE,
-    CLAP_TRANSPORT_IS_PLAYING, clap_event_header, clap_event_note, clap_event_transport, clap_input_events,
-    clap_output_events,
+    CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_MIDI, CLAP_EVENT_NOTE_OFF, CLAP_EVENT_NOTE_ON, CLAP_EVENT_TRANSPORT,
+    CLAP_TRANSPORT_HAS_BEATS_TIMELINE, CLAP_TRANSPORT_HAS_SECONDS_TIMELINE, CLAP_TRANSPORT_HAS_TEMPO,
+    CLAP_TRANSPORT_HAS_TIME_SIGNATURE, CLAP_TRANSPORT_IS_PLAYING, clap_event_header, clap_event_midi, clap_event_note,
+    clap_event_transport, clap_input_events, clap_output_events,
 };
 use clap_sys::ext::gui::{CLAP_EXT_GUI, clap_host_gui};
 use clap_sys::ext::latency::{CLAP_EXT_LATENCY, clap_host_latency, clap_plugin_latency};
@@ -151,16 +151,39 @@ impl Instance {
     /// Processes one block, with a note at its start if there is one. The song is at `beat` at 120 beats per minute, or
     /// stands.
     pub fn process(&self, frames: usize, beat: Option<f64>, note: Option<i16>) -> [Vec<f32>; 2] {
+        self.exchange(frames, beat, note, None, &mut Vec::new())
+    }
+
+    /// The same with three bytes of MIDI at the start. What comes back besides sound goes into `sent`: whether a note
+    /// starts, its channel and its key. The sidechain hears a loud hum.
+    pub fn exchange(
+        &self,
+        frames: usize,
+        beat: Option<f64>,
+        note: Option<i16>,
+        midi: Option<[u8; 3]>,
+        sent: &mut Vec<(bool, i16, i16)>,
+    ) -> [Vec<f32>; 2] {
         unsafe extern "C" fn size(list: *const clap_input_events) -> u32 {
-            u32::from(!unsafe { (*list).ctx }.is_null())
+            // SAFETY: `ctx` is the vector below.
+            unsafe { (*(*list).ctx.cast::<Vec<*const clap_event_header>>()).len() as u32 }
         }
-        unsafe extern "C" fn get(list: *const clap_input_events, _: u32) -> *const clap_event_header {
-            unsafe { (*list).ctx.cast() }
+        unsafe extern "C" fn get(list: *const clap_input_events, i: u32) -> *const clap_event_header {
+            // SAFETY: `ctx` is the vector below.
+            unsafe { (&(*(*list).ctx.cast::<Vec<*const clap_event_header>>()))[i as usize] }
         }
-        unsafe extern "C" fn push(_: *const clap_output_events, _: *const clap_event_header) -> bool {
+        unsafe extern "C" fn push(list: *const clap_output_events, event: *const clap_event_header) -> bool {
+            // SAFETY: `ctx` is `sent`, and the type says what the event is.
+            unsafe {
+                let starts = (*event).type_ == CLAP_EVENT_NOTE_ON;
+                if starts || (*event).type_ == CLAP_EVENT_NOTE_OFF {
+                    let note = event.cast::<clap_event_note>().read_unaligned();
+                    (*(*list).ctx.cast::<Vec<(bool, i16, i16)>>()).push((starts, note.channel, note.key));
+                }
+            }
             true
         }
-        let mut event = note.map(|key| clap_event_note {
+        let note = note.map(|key| clap_event_note {
             header: header(size_of::<clap_event_note>(), CLAP_EVENT_NOTE_ON),
             note_id: -1,
             port_index: 0,
@@ -168,12 +191,18 @@ impl Instance {
             key,
             velocity: 0.8,
         });
-        let input = clap_input_events {
-            ctx: event.as_mut().map_or(null_mut(), |e| std::ptr::from_mut(e).cast()),
-            size: Some(size),
-            get: Some(get),
-        };
-        let output = clap_output_events { ctx: null_mut(), try_push: Some(push) };
+        let midi = midi.map(|data| clap_event_midi {
+            header: header(size_of::<clap_event_midi>(), CLAP_EVENT_MIDI),
+            port_index: 0,
+            data,
+        });
+        let note = note.as_ref().map(|e| std::ptr::from_ref(e).cast::<clap_event_header>());
+        let midi = midi.as_ref().map(|e| std::ptr::from_ref(e).cast::<clap_event_header>());
+        let mut events: Vec<_> = note.into_iter().chain(midi).collect();
+        let input = clap_input_events { ctx: (&raw mut events).cast(), size: Some(size), get: Some(get) };
+        // The plugin calls `push` while it must not allocate.
+        sent.reserve(1024);
+        let output = clap_output_events { ctx: std::ptr::from_mut(sent).cast(), try_push: Some(push) };
         let at = beat.unwrap_or(0.0);
         let playing = if beat.is_some() { CLAP_TRANSPORT_IS_PLAYING } else { 0 };
         let transport = clap_event_transport {
@@ -196,6 +225,15 @@ impl Instance {
             tsig_num: 4,
             tsig_denom: 4,
         };
+        let mut hum: Vec<f32> = (0..frames).map(|i| 0.5 * (i as f32 * 0.03).sin()).collect();
+        let mut hums = [hum.as_mut_ptr(); 2];
+        let ins = [clap_audio_buffer {
+            data32: hums.as_mut_ptr(),
+            data64: null_mut(),
+            channel_count: 2,
+            latency: 0,
+            constant_mask: 0,
+        }];
         let mut out = [vec![0.0_f32; frames], vec![0.0_f32; frames]];
         let mut channels = out.each_mut().map(Vec::as_mut_ptr);
         let mut outs = [clap_audio_buffer {
@@ -209,9 +247,9 @@ impl Instance {
             steady_time: -1,
             frames_count: frames as u32,
             transport: &raw const transport,
-            audio_inputs: null(),
+            audio_inputs: ins.as_ptr(),
             audio_outputs: outs.as_mut_ptr(),
-            audio_inputs_count: 0,
+            audio_inputs_count: 1,
             audio_outputs_count: 1,
             in_events: &raw const input,
             out_events: &raw const output,

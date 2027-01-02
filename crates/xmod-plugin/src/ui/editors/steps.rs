@@ -2,9 +2,9 @@
 
 use egui::{Rect, Ui, pos2};
 use zerosize_ui::{Cell, GridEvent, Segment, StepGrid, Type};
-use zerosize_xmod_modules::{ALL, KEYS, Scale, Slot, Span};
+use zerosize_xmod_modules::{Scale, Slot};
 
-use super::{Cx, L, State, draw};
+use super::{Cx, L, Learn, State, Values, draw, key_text, tool, write};
 
 const COLUMNS: usize = 16;
 const ROWS: usize = 14;
@@ -36,39 +36,11 @@ pub fn pages(ui: &mut Ui, look: &mut Look, at: Rect) {
     });
 }
 
-/// The settings of the steps.
-struct Steps<'a>(&'a Slot);
-
-impl Steps<'_> {
-    fn index(&self, id: &str, step: usize) -> usize {
-        self.0.kind.table().find(&format!("{id}{}", step + 1)).unwrap_or(0)
-    }
-
-    fn span(&self, index: usize) -> Span {
-        self.0.kind.span(index, &self.0.values).unwrap_or(Span::Bipolar)
-    }
-
-    /// In the numbers that the page shows.
-    fn at(&self, id: &str, step: usize) -> f32 {
-        let index = self.index(id, step);
-        self.span(index).at(self.0.values[index])
-    }
-
-    fn with(&self, id: &str, step: usize, value: f32) -> (usize, f32) {
-        let index = self.index(id, step);
-        (index, self.span(index).from(value))
-    }
-}
-
 pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot, at: Rect) {
-    let (slot, skin, steps) = (st.slot, cx.skin, Steps(module));
-    let look = &mut st.steps;
+    let (slot, skin, steps) = (st.slot, cx.skin, Values(module));
+    let look = &mut st.look.steps;
     let first = look.page * COLUMNS;
-    let all = |id: &str| {
-        let index = ALL.find(id).unwrap_or(0);
-        ALL.get(index).map_or(0, |(param, _)| param.span.at(cx.patch.all[index]) as usize)
-    };
-    let scale = Scale::new(all("key"), all("scale"));
+    let scale = cx.now.scale;
     let degrees = scale.len() as i32;
     let low = look.octave * degrees;
     let grid = at.with_min_x(at.left() + 84.0);
@@ -77,7 +49,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot, at: Rect) {
     let marker = cx.now.steps[slot].map(usize::from).and_then(|step| step.checked_sub(first)).filter(|c| *c < COLUMNS);
     let marker = marker.filter(|_| cx.now.playing || cx.params.run.value());
     // The note that a tie makes longer.
-    let held = |step: usize| (0..step).rev().find(|s| steps.at("s", *s) != TIE).filter(|s| steps.at("s", *s) == ON);
+    let held = |step: usize| (0..step).rev().find(|s| steps.each("s", *s) != TIE).filter(|s| steps.each("s", *s) == ON);
     let mut changes: Vec<(usize, f32)> = Vec::new();
 
     let mut y = grid.top();
@@ -94,17 +66,17 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot, at: Rect) {
         let degree = |r: usize| low + (ROWS - 1 - r) as i32;
         let cell = |r: usize, column: usize| {
             let step = first + column;
-            let state = steps.at("s", step);
+            let state = steps.each("s", step);
             match row {
                 0 => match state {
-                    ON if steps.at("n", step) as i32 == degree(r) => Cell::Fill(1.0),
-                    TIE if held(step).is_some_and(|s| steps.at("n", s) as i32 == degree(r)) => Cell::Tie,
+                    ON if steps.each("n", step) as i32 == degree(r) => Cell::Fill(1.0),
+                    TIE if held(step).is_some_and(|s| steps.each("n", s) as i32 == degree(r)) => Cell::Tie,
                     _ => Cell::Empty,
                 },
                 _ if state != ON => Cell::Empty,
-                1 => Cell::Fill(steps.at("v", step)),
-                2 => Cell::Bar(steps.at("c", step)),
-                _ if steps.at("r", step) > 1.0 => Cell::Fill(steps.at("r", step) / 8.0),
+                1 => Cell::Fill(steps.each("v", step)),
+                2 => Cell::Bar(steps.each("c", step)),
+                _ if steps.each("r", step) > 1.0 => Cell::Fill(steps.each("r", step) / 8.0),
                 _ => Cell::Bar(0.125),
             }
         };
@@ -114,7 +86,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot, at: Rect) {
         let level = ((place.bottom() - 2.0 - pointer.y) / (height - 4.0)).clamp(0.0, 1.0);
         for event in seen.events {
             if row == 0 {
-                notes(ui, &steps, &mut look.brush, first, &degree, event, &mut changes);
+                notes(ui, steps, &mut look.brush, first, &degree, event, &mut changes);
                 continue;
             }
             let (GridEvent::Press { col, .. }
@@ -123,7 +95,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot, at: Rect) {
             | GridEvent::Reset { col, .. }
             | GridEvent::Typed { col, .. }) = event;
             let step = first + col;
-            let now = steps.at(id, step);
+            let now = steps.each(id, step);
             let value = match (event, row) {
                 (GridEvent::Press { .. } | GridEvent::Paint { .. }, 3) => (level * 8.0).ceil().max(1.0),
                 (GridEvent::Press { .. } | GridEvent::Paint { .. }, _) => level,
@@ -134,7 +106,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot, at: Rect) {
                 (GridEvent::Reset { .. }, 1) => 0.8,
                 (GridEvent::Reset { .. }, _) => 1.0,
             };
-            changes.push(steps.with(id, step, value));
+            changes.push(steps.with_each(id, step, value));
         }
         // Holding still and going up or down within a step.
         if row > 0
@@ -142,21 +114,32 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot, at: Rect) {
             && let Some((_, column)) = seen.hovered
         {
             let value = if row == 3 { (level * 8.0).ceil().max(1.0) } else { level };
-            changes.push(steps.with(id, first + column, value));
+            changes.push(steps.with_each(id, first + column, value));
         }
         if row == 0 {
             keys(ui, cx, &scale, place, &degree);
             octaves(ui, cx, &mut look.octave, place);
         }
     }
-    if !changes.is_empty() {
-        cx.edit(|patch| {
-            if let Some(module) = &mut patch.slots[slot] {
-                for (index, x) in changes {
-                    module.values[index] = x;
-                }
-            }
-        });
+    write(cx, slot, changes);
+    if let Some(Learn::Steps { step, .. }) = st.look.learn
+        && let Some(column) = step.checked_sub(first).filter(|c| *c < COLUMNS)
+    {
+        let width = grid.width() / COLUMNS as f32;
+        let place =
+            Rect::from_min_size(pos2(grid.left() + width * column as f32, grid.top()), egui::vec2(width, 224.0));
+        draw::outline(ui, place, skin.accent);
+    }
+}
+
+pub fn tools(ui: &mut Ui, cx: &Cx, st: &mut State) {
+    let on = matches!(st.look.learn, Some(Learn::Steps { .. }));
+    if tool(ui, "RECORD", on) {
+        let step = st.look.steps.page * COLUMNS;
+        st.look.learn = (!on).then_some(Learn::Steps { slot: st.slot, step, before: cx.now.keys });
+        if !on {
+            st.say(ui, "EACH KEY FILLS A STEP");
+        }
     }
 }
 
@@ -164,7 +147,7 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot, at: Rect) {
 /// notes longer.
 fn notes(
     ui: &Ui,
-    steps: &Steps,
+    steps: Values,
     brush: &mut Brush,
     first: usize,
     degree: &impl Fn(usize) -> i32,
@@ -174,7 +157,7 @@ fn notes(
     let (row, step) = match event {
         GridEvent::Press { row, col } => {
             let step = first + col;
-            let same = steps.at("s", step) == ON && steps.at("n", step) as i32 == degree(row);
+            let same = steps.each("s", step) == ON && steps.each("n", step) as i32 == degree(row);
             *brush = match same {
                 _ if ui.input(|i| i.modifiers.shift) => Brush::Tie,
                 true => Brush::Erase,
@@ -185,19 +168,19 @@ fn notes(
         GridEvent::Paint { row, col } => (row, first + col),
         GridEvent::Scroll { col, delta, .. } => {
             let step = first + col;
-            changes.push(steps.with("n", step, steps.at("n", step) + delta as f32));
+            changes.push(steps.with_each("n", step, steps.each("n", step) + delta as f32));
             return;
         }
         GridEvent::Reset { col, .. } => {
-            changes.push(steps.with("s", first + col, OFF));
+            changes.push(steps.with_each("s", first + col, OFF));
             return;
         }
         GridEvent::Typed { .. } => return,
     };
     match brush {
-        Brush::Note => changes.extend([steps.with("s", step, ON), steps.with("n", step, degree(row) as f32)]),
-        Brush::Tie => changes.push(steps.with("s", step, TIE)),
-        Brush::Erase => changes.push(steps.with("s", step, OFF)),
+        Brush::Note => changes.extend([steps.with_each("s", step, ON), steps.with_each("n", step, degree(row) as f32)]),
+        Brush::Tie => changes.push(steps.with_each("s", step, TIE)),
+        Brush::Erase => changes.push(steps.with_each("s", step, OFF)),
     }
 }
 
@@ -209,10 +192,9 @@ fn keys(ui: &Ui, cx: &Cx, scale: &Scale, at: Rect, degree: &impl Fn(usize) -> i3
         let root = degree.rem_euclid(count) == 0;
         if root || degree.rem_euclid(count) == count / 2 + 1 {
             let key = scale.key(degree);
-            let name = format!("{}{}", KEYS[key.rem_euclid(12) as usize], key.div_euclid(12) - 1);
             let y = at.top() + height * (row as f32 + 0.5);
             let ink = if root { cx.skin.ink } else { cx.skin.ink_2() };
-            draw::right(ui, pos2(at.left() - 8.0, y), &name, Type::SUBLABEL, ink);
+            draw::right(ui, pos2(at.left() - 8.0, y), &key_text(key), Type::SUBLABEL, ink);
         }
     }
 }

@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use zerosize_xmod::{Curve, Shape};
-use zerosize_xmod_modules::{ALL, KNOBS, Kind, NotesFrom, Patch, Slot, division};
+use zerosize_xmod_modules::{ALL, Controller, KNOBS, Kind, NoteOut, NotesFrom, Patch, Slot, division};
 
 fn named(kind: Kind, name: &str) -> Slot {
     Slot { name: name.to_owned(), ..Slot::new(kind) }
@@ -58,6 +58,75 @@ pub fn patch() -> Patch {
     }
     patch.macros = [0.5, 0.3, 0.7, 0.1];
     patch.macro_names = ["TENSION", "MOTION", "SPACE", "CHAOS"].map(str::to_owned);
+    patch
+}
+
+/// A patch with one of each of the other modules.
+#[allow(dead_code, reason = "each user takes a part of this module")]
+pub fn more() -> Patch {
+    let mut patch = patch();
+    (patch.slots, patch.routes) = (Patch::default().slots, Vec::new());
+    let of = |slot, module| Slot { notes: NotesFrom::Slot(slot), ..module };
+    let curve = [(0.0, 0.1, 0.3), (0.2, 0.9, -0.4), (0.45, 0.35, 0.0), (0.7, 0.7, 0.5), (1.0, 0.1, 0.0)];
+    let drawn = curve.into_iter().enumerate().fold(named(Kind::Curve, "Ridge"), |module, (i, (x, y, bend))| {
+        let id = |name: &str| format!("{name}{}", i + 1);
+        module.with(&id("s"), 1.0).with(&id("x"), x).with(&id("y"), y).with(&id("b"), bend)
+    });
+    patch.slots = [
+        Some(drawn),
+        Some(named(Kind::Follow, "Drum bus").with("k3", 0.12).with("k6", -20.0)),
+        Some(named(Kind::Drift, "Weather")),
+        Some(named(Kind::Euclid, "Wheels")),
+        Some(of(11, named(Kind::Arp, "Runner"))),
+        Some(named(Kind::Melody, "Theme")),
+        Some(named(Kind::Keys, "Hands")),
+        Some(named(Kind::Math, "Sum").with("k2", 0.6)),
+        Some(named(Kind::Chaos, "Orbit")),
+        Some(named(Kind::Turing, "Loop").with("k2", 0.1)),
+        Some(named(Kind::Cells, "Growth").with("k2", 20.0)),
+        Some(named(Kind::Chords, "Harmony")),
+        Some(of(5, named(Kind::Echo, "Canyon")).with("k4", 2.0)),
+        Some(named(Kind::Divide, "Gears")),
+        Some(named(Kind::Formula, "Recipe")),
+        Some(named(Kind::Lfo, "Tide")),
+    ];
+    if let Some(recipe) = &mut patch.slots[14] {
+        for (i, text) in ["sin(bar * k1 * 8) * k2 + tri(bar) * 0.5", "steps(a, 6)", "a > 0.5"].into_iter().enumerate() {
+            recipe.formulas[i].write(text);
+        }
+        recipe.formulas[3].write("x");
+        recipe.formulas[3].write("slew(x, k9)");
+        recipe.knob_names[0].push_str("SPEED");
+        recipe.knob_names[1].push_str("DEPTH");
+    }
+    let recipe = patch.slots[14].take().map(|m| m.with("k1", 0.3).with("k2", 0.5));
+    patch.slots[14] = recipe;
+    for (from, to, depth) in [
+        ("slot16.a", "slot8.sample", 1.0),
+        ("slot9.a", "slot8.sample2", 1.0),
+        ("slot3.a", "slot13.sample", 1.0),
+        ("slot16.a", "slot15.sample", 1.0),
+        ("slot1.a", "slot9.k2", 0.3),
+        ("slot2.a", "slot4.k1", 0.2),
+        ("midi1", "slot10.k2", 0.3),
+        ("midi3", "slot1.k2", 0.3),
+        ("macro2", "slot11.k4", 0.2),
+        ("slot3.b", "slot6.k2", 0.25),
+        ("slot14.a", "slot12.k4", 0.1),
+    ] {
+        patch.route(from, to, depth).expect("both ends are there");
+    }
+    patch.midi[..4].copy_from_slice(&[
+        Some(Controller::Bend),
+        Some(Controller::Pressure),
+        Some(Controller::Cc(1)),
+        Some(Controller::Cc(74)),
+    ]);
+    patch.outs = vec![
+        NoteOut { slot: 11, ..NoteOut::default() },
+        NoteOut { slot: 5, channel: 1, octave: 1, velocity: 0.8, ..NoteOut::default() },
+        NoteOut { slot: 3, channel: 9, muted: true, ..NoteOut::default() },
+    ];
     patch
 }
 

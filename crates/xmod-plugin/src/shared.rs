@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use parking_lot::{Mutex, RwLock};
 use triple_buffer::{Input, Output, triple_buffer};
-use zerosize_xmod_modules::{KNOBS, OUTPUTS, Patch, Program, Rack, SLOTS};
+use zerosize_xmod_modules::{Controller, KNOBS, OUTPUTS, Patch, Program, Rack, SLOTS, Scale, Sound};
 
 use crate::params::Controls;
 
@@ -21,7 +21,7 @@ pub struct Package {
 }
 
 /// How things are, for the window.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Telemetry {
     /// Where the song is, in quarter notes.
     pub beat: f64,
@@ -37,9 +37,60 @@ pub struct Telemetry {
     pub heard: [[f32; KNOBS]; SLOTS],
     /// Where the patterns are.
     pub steps: [Option<u8>; SLOTS],
+    /// The notes that each slot holds, a bit for each key.
+    pub held: [u128; SLOTS],
+    /// The keys of the host's that are held.
+    pub keys: u128,
+    /// What each FOLLOW hears.
+    pub sounds: [Option<Sound>; SLOTS],
+    /// The wheel, the pressure, and all controllers.
+    pub bend: f32,
+    /// From 0 to 1.
+    pub pressure: f32,
+    /// From 0 to 1, by their numbers.
+    pub controllers: [f32; 128],
+    /// The controller that was moved last, with a number that changes each time.
+    pub moved: Option<(u32, Controller)>,
+    /// The scale as it is now.
+    pub scale: Scale,
+    /// What NEW SEED EVERY has come to.
+    pub section: u64,
+}
+
+impl Default for Telemetry {
+    fn default() -> Self {
+        Self {
+            beat: 0.0,
+            tempo: 120.0,
+            bar: 4.0,
+            playing: false,
+            outputs: Default::default(),
+            heard: Default::default(),
+            steps: Default::default(),
+            held: Default::default(),
+            keys: 0,
+            sounds: Default::default(),
+            bend: 0.0,
+            pressure: 0.0,
+            controllers: [0.0; 128],
+            moved: None,
+            scale: Scale::new(0, 0),
+            section: 0,
+        }
+    }
 }
 
 impl Telemetry {
+    /// Where a controller stands.
+    #[must_use]
+    pub fn controller(&self, controller: Controller) -> f32 {
+        match controller {
+            Controller::Bend => self.bend,
+            Controller::Pressure => self.pressure,
+            Controller::Cc(n) => self.controllers[usize::from(n) % 128],
+        }
+    }
+
     /// Asks `rack`. Never waits or allocates.
     pub fn write(&mut self, rack: &Rack, tempo: f64, bar: f64, playing: bool) {
         *self = Self {
@@ -50,6 +101,15 @@ impl Telemetry {
             outputs: std::array::from_fn(|slot| rack.outputs(slot).unwrap_or_default()),
             heard: std::array::from_fn(|slot| std::array::from_fn(|k| rack.heard(slot, k).unwrap_or(0.0))),
             steps: std::array::from_fn(|slot| rack.step(slot).map(|step| step as u8)),
+            held: std::array::from_fn(|slot| rack.held(slot)),
+            keys: rack.host_keys(),
+            sounds: std::array::from_fn(|slot| rack.sound(slot)),
+            bend: rack.controller(Controller::Bend),
+            pressure: rack.controller(Controller::Pressure),
+            controllers: std::array::from_fn(|n| rack.controller(Controller::Cc(n as u8))),
+            moved: rack.moved(),
+            scale: rack.scale(),
+            section: rack.section(),
         };
     }
 }
@@ -68,6 +128,8 @@ pub struct Shared {
     mail: Mutex<Mail>,
     telemetry: Mutex<Output<Telemetry>>,
     panic: AtomicBool,
+    /// Slots that start again, a bit for each.
+    restarts: AtomicU32,
     /// Counts patches that came from the host, so that an open window forgets what it knows.
     loads: AtomicU32,
 }
@@ -76,12 +138,13 @@ impl Shared {
     /// An empty patch, and the audio thread's end of the telemetry.
     #[must_use]
     pub fn new() -> (Self, Input<Telemetry>) {
-        let (input, output) = triple_buffer(&Telemetry { tempo: 120.0, bar: 4.0, ..Telemetry::default() });
+        let (input, output) = triple_buffer(&Telemetry::default());
         let shared = Self {
             patch: RwLock::default(),
             mail: Mutex::default(),
             telemetry: Mutex::new(output),
             panic: AtomicBool::new(false),
+            restarts: AtomicU32::new(0),
             loads: AtomicU32::new(0),
         };
         (shared, input)
@@ -134,6 +197,15 @@ impl Shared {
 
     pub(crate) fn take_panic(&self) -> bool {
         self.panic.load(Ordering::Acquire) && self.panic.swap(false, Ordering::AcqRel)
+    }
+
+    /// Starts a slot again with the next block. KEYS lets go of all keys.
+    pub fn restart(&self, slot: usize) {
+        self.restarts.fetch_or(1 << slot, Ordering::AcqRel);
+    }
+
+    pub(crate) fn take_restarts(&self) -> u32 {
+        if self.restarts.load(Ordering::Acquire) == 0 { 0 } else { self.restarts.swap(0, Ordering::AcqRel) }
     }
 
     /// Takes a patch from the host's project.

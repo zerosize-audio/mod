@@ -6,11 +6,16 @@ use egui::{Rect, Ui, UiBuilder};
 use nice_plug::params::persist::PersistentField;
 use parking_lot::Mutex;
 use zerosize_xmod::{Engine, Format, Modulate, Panel, Ports, Studio, SynthInfo, Wait};
-use zerosize_xmod_modules::{Dest, KNOBS, Kind, OUTPUTS, Patch, Rack, Source};
+use zerosize_xmod_modules::{Dest, Input, KNOBS, Kind, OUTPUTS, Patch, Rack, Slot, Source};
 use zerosize_xmod_ui::Xmod;
 
 /// The output that is not a value but notes.
 const NOTES: usize = 5;
+
+/// The inputs of a slot after its knobs.
+const CLOCK: usize = KNOBS;
+const RESET: usize = KNOBS + 1;
+const AUDIO_IN: usize = KNOBS + 2;
 
 const INFO: SynthInfo = SynthInfo { name: "XMOD", version: env!("CARGO_PKG_VERSION") };
 
@@ -84,6 +89,33 @@ impl Port {
     }
 }
 
+/// What a knob is called. The user can name those of FORMULA.
+#[must_use]
+pub fn knob_name(module: &Slot, knob: usize) -> String {
+    match module.knob_names.get(knob) {
+        Some(own) if module.kind == Kind::Formula && !own.is_empty() => own.clone(),
+        _ => module.kind.table().get(knob).map_or("", |(param, _)| param.name).to_owned(),
+    }
+}
+
+/// What an input is called.
+#[must_use]
+pub const fn input_name(kind: Kind, input: Input) -> &'static str {
+    match (input, kind) {
+        (Input::Clock, Kind::Env) => "GATE",
+        (Input::Clock, Kind::Math) => "HOLD",
+        (Input::Clock, _) => "CLOCK",
+        (Input::Reset, _) => "RESET",
+        (Input::Sample, Kind::Math) => "VALUE 1",
+        (Input::Sample, Kind::Echo) => "VALUE",
+        (Input::Sample, Kind::Formula) => "X",
+        (Input::Sample, _) => "SAMPLE",
+        (Input::Second, _) => "VALUE 2",
+        (Input::Third, _) => "VALUE 3",
+        (Input::Fourth, _) => "VALUE 4",
+    }
+}
+
 /// What a route from another plugin can reach in a slot, and what leaves it.
 fn ports(patch: &Patch) -> Vec<Port> {
     let group = |slot: usize| {
@@ -110,13 +142,15 @@ fn ports(patch: &Patch) -> Vec<Port> {
         // The inputs of the matrix always mean the same.
         let (slot, input) = dest.slot()?;
         let Some((module, group)) = group(slot) else { return Some(Port { id, ..Port::default() }) };
+        let has = |input| module.kind.inputs().contains(&input);
         let name = match input {
-            0..KNOBS => module.kind.table().get(input)?.0.name,
-            KNOBS => "CLOCK",
-            _ => "RESET",
+            0..KNOBS => knob_name(module, input),
+            CLOCK if has(Input::Clock) => input_name(module.kind, Input::Clock).to_owned(),
+            RESET if has(Input::Reset) => "RESET".to_owned(),
+            AUDIO_IN if module.kind == Kind::Follow => "AUDIO IN".to_owned(),
+            _ => String::new(),
         };
-        let name = if module.kind == Kind::Env && input == KNOBS { "GATE" } else { name };
-        Some(Port { id, group, name: name.to_owned(), bipolar: false })
+        Some(Port { id, group, name, bipolar: false })
     });
     sources.chain(dests).collect()
 }

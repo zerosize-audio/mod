@@ -2,131 +2,20 @@
 
 #[path = "../examples/support/demo.rs"]
 mod demo;
+#[path = "support/desk.rs"]
+mod desk;
 #[path = "../examples/support/headless.rs"]
 mod headless;
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Shape, epaint::ColorMode, pos2, vec2};
-use headless::Rig;
-use xmod::ui::{DESIGN, SKIN, TABS, View};
-use zerosize_xmod::Studio;
-use zerosize_xmod_modules::{Kind, NotesFrom, Patch, RouteFrom, RouteTo};
+use desk::Desk;
+use egui::{Event, Key, Modifiers, Pos2, Shape, epaint::ColorMode, pos2, vec2};
+use xmod::ui::{SKIN, TABS};
+use zerosize_xmod_modules::{Controller, Kind, NotesFrom, Patch, RouteFrom, RouteTo};
 
 const HOME: usize = 0;
 const MODULE: usize = 1;
 const MATRIX: usize = 2;
-
-struct Desk {
-    rig: Rig,
-    view: View,
-    ctx: egui::Context,
-    time: f64,
-    modifiers: Modifiers,
-    shapes: Vec<Shape>,
-}
-
-impl Desk {
-    fn new(patch: &Patch, tab: usize, slot: usize) -> Self {
-        let rig = Rig::new(Studio::loopback);
-        rig.params().edit(&rig.gui.param_setter(), |now| now.clone_from(patch));
-        let ctx = egui::Context::default();
-        zerosize_ui::install(&ctx, SKIN);
-        let mut view = View::new(rig.params().clone());
-        view.open(tab, slot);
-        let mut desk = Self { view, rig, ctx, time: 1.0, modifiers: Modifiers::NONE, shapes: Vec::new() };
-        // egui needs a frame to learn where things are.
-        desk.frame(vec![]);
-        desk.frame(vec![]);
-        desk
-    }
-
-    fn patch(&self) -> Patch {
-        self.rig.params().patch()
-    }
-
-    fn frame(&mut self, events: Vec<Event>) {
-        self.time += 0.016;
-        self.rig.run(2);
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(DESIGN.0 as f32, DESIGN.1 as f32))),
-            time: Some(self.time),
-            events: std::iter::once(Event::ModifiersChanged(self.modifiers)).chain(events).collect(),
-            ..Default::default()
-        };
-        let mut out = self.ctx.run_ui(input, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.view.draw(ui, &self.rig.gui));
-        });
-        out.textures_delta.clear();
-        self.shapes = out.shapes.into_iter().map(|s| s.shape).collect();
-    }
-
-    fn button(&mut self, at: Pos2, pressed: bool) {
-        self.frame(vec![Event::PointerButton {
-            pos: at,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: self.modifiers,
-        }]);
-    }
-
-    fn click(&mut self, at: Pos2) {
-        self.frame(vec![Event::PointerMoved(at)]);
-        self.button(at, true);
-        self.button(at, false);
-        self.frame(vec![]);
-    }
-
-    /// Clicks far enough apart not to be a double-click.
-    fn wait(&mut self) {
-        self.time += 1.0;
-        self.frame(vec![]);
-    }
-
-    fn drag(&mut self, from: Pos2, to: Pos2) {
-        self.wait();
-        self.frame(vec![Event::PointerMoved(from)]);
-        self.button(from, true);
-        for t in [0.25, 0.5, 0.75, 1.0] {
-            self.frame(vec![Event::PointerMoved(from.lerp(to, t))]);
-        }
-        self.button(to, false);
-        self.wait();
-    }
-
-    fn key(&mut self, key: Key) {
-        for pressed in [true, false] {
-            self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: self.modifiers }]);
-        }
-    }
-
-    fn undo(&mut self) {
-        self.wait();
-        self.modifiers = Modifiers::COMMAND;
-        self.key(Key::Z);
-        self.modifiers = Modifiers::NONE;
-        self.wait();
-    }
-
-    /// All texts of the last frame, and where they are.
-    fn texts(&self) -> Vec<(String, Rect)> {
-        fn walk(shape: &Shape, found: &mut Vec<(String, Rect)>) {
-            match shape {
-                Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, found)),
-                Shape::Text(text) => found.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
-                _ => {}
-            }
-        }
-        let mut found = Vec::new();
-        self.shapes.iter().for_each(|s| walk(s, &mut found));
-        found
-    }
-
-    /// Where the last text is that says this.
-    fn find(&self, text: &str) -> Pos2 {
-        let texts = self.texts();
-        let place = texts.iter().rev().find(|(t, _)| t == text).map(|(_, at)| at.center());
-        place.unwrap_or_else(|| panic!("no {text:?} in {:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>()))
-    }
-}
+const MIDI: usize = 3;
 
 /// The middle of a knob on MODULE.
 fn knob(k: usize) -> Pos2 {
@@ -305,6 +194,324 @@ fn the_matrix_adds_changes_and_deletes_routes() {
     assert_eq!(desk.patch().routes, before);
 }
 
+/// The slots of the second patch.
+const CURVE: usize = 0;
+const FOLLOW: usize = 1;
+const EUCLID: usize = 3;
+const ARP: usize = 4;
+const MELODY: usize = 5;
+const KEYS: usize = 6;
+const MATH: usize = 7;
+const CHAOS: usize = 8;
+const TURING: usize = 9;
+const CELLS: usize = 10;
+const CHORDS: usize = 11;
+const DIVIDE: usize = 13;
+const FORMULA: usize = 14;
+
+fn more(slot: usize) -> Desk {
+    Desk::new(&demo::more(), MODULE, slot)
+}
+
+/// What is set apart does not run into what stands beside it.
+#[test]
+fn every_module_has_a_display_that_fits() {
+    for (patch, slots) in [(demo::more(), 0..16), (demo::patch(), 0..8)] {
+        for slot in slots {
+            let Some(module) = patch.slots[slot].clone() else { continue };
+            let mut named = patch.clone();
+            named.slots[slot].as_mut().expect("a module").name = "Wide Mammoth".to_owned();
+            let mut desk = Desk::new(&named, MODULE, slot);
+            desk.wait();
+            let texts = desk.texts();
+            let count = texts.iter().filter(|(_, at)| at.max.y > 190.0 && at.max.y < 560.0 && at.max.x < 930.0).count();
+            assert!(count >= 2 || module.kind == Kind::Env, "{}: {count}", module.kind.name());
+            for (text, at) in texts.iter().filter(|(text, _)| !text.trim().is_empty()) {
+                assert!(at.min.x >= 0.0 && at.max.x <= 1244.0, "{}: {text:?} at {at:?}", module.kind.name());
+                let heads = at.min.x < 930.0 && at.min.y > 125.0 && at.max.y < 560.0;
+                assert!(!heads || at.max.x < 936.0, "{}: {text:?} at {at:?}", module.kind.name());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_curve_gets_points_and_is_turned_round() {
+    let mut desk = more(CURVE);
+    let count = |desk: &Desk| (1..=32).filter(|i| desk.value(CURVE, &format!("s{i}")) > 0.5).count();
+    assert_eq!(count(&desk), 5);
+    let at = pos2(40.0 + 860.0 * 0.5625, 250.0);
+    for _ in 0..2 {
+        desk.button(at, true);
+        desk.button(at, false);
+    }
+    desk.wait();
+    assert_eq!(count(&desk), 6);
+    let y = desk.value(CURVE, "y1");
+    desk.press("FLIP");
+    assert!((desk.value(CURVE, "y1") - (1.0 - y)).abs() < 0.01);
+    desk.undo();
+    assert_eq!((count(&desk), desk.value(CURVE, "y1")), (6, y));
+}
+
+#[test]
+fn follow_learns_how_loud_it_is() {
+    let mut desk = more(FOLLOW);
+    desk.press("LEARN LEVEL");
+    for _ in 0..8 {
+        desk.wait();
+    }
+    // 9 dB below the loudest.
+    let level = desk.value(FOLLOW, "k6");
+    assert!((-20.0..-12.0).contains(&level), "{level}");
+    desk.press("SIDECHAIN");
+    desk.click(desk.find("XMOD"));
+    assert_eq!(desk.value(FOLLOW, "from"), 1.0);
+}
+
+#[test]
+fn rings_have_lengths_of_their_own() {
+    let mut desk = more(EUCLID);
+    desk.click(pos2(412.0 + 290.0, 224.0 + 14.0));
+    desk.click(desk.find("13"));
+    assert_eq!(desk.value(EUCLID, "l1"), 13.0);
+}
+
+#[test]
+fn an_arpeggio_saves_a_chord() {
+    let mut patch = demo::more();
+    patch.slots[ARP].as_mut().expect("ARP").notes = NotesFrom::Keys;
+    let mut desk = Desk::new(&patch, MODULE, ARP);
+    let saved = |desk: &Desk| (1..=8).filter(|i| desk.value(ARP, &format!("s{i}")) > 0.5).count();
+    assert_eq!(saved(&desk), 0);
+    // The lowest white key of the picture, and the one beside it.
+    for x in [132.0, 156.0] {
+        desk.click(pos2(x, 505.0));
+        desk.wait();
+    }
+    assert_eq!(saved(&desk), 2);
+    assert_eq!([desk.value(ARP, "n1"), desk.value(ARP, "n2")], [36.0, 38.0]);
+    desk.rig.keys(&[60, 64, 67], true);
+    desk.wait();
+    desk.press("HOLD CHORD");
+    assert_eq!(saved(&desk), 3);
+    desk.press("RANDOM");
+    assert_eq!(desk.value(ARP, "order"), 4.0);
+}
+
+#[test]
+fn a_melody_can_be_kept_and_prefers_notes() {
+    let mut desk = more(MELODY);
+    desk.press("KEEP");
+    assert!(desk.value(MELODY, "keep") > 0.0);
+    desk.click(pos2(148.0, 520.0));
+    let low = desk.value(MELODY, "p1");
+    desk.click(pos2(148.0, 460.0));
+    assert!(low < 0.1 && desk.value(MELODY, "p1") > 0.8, "{low}");
+}
+
+#[test]
+fn keys_learn_their_range() {
+    let mut desk = more(KEYS);
+    desk.press("LEARN RANGE");
+    for key in [72, 48] {
+        desk.rig.keys(&[key], true);
+        desk.wait();
+        desk.rig.keys(&[key], false);
+        desk.wait();
+    }
+    assert_eq!([desk.value(KEYS, "k1"), desk.value(KEYS, "k2")], [48.0, 72.0]);
+}
+
+#[test]
+fn math_swaps_what_goes_in() {
+    let mut desk = more(MATH);
+    let into = |desk: &Desk, id: &str| {
+        let routes = desk.patch().routes;
+        routes.iter().find(|r| r.to == to(id)).map(|r| r.from)
+    };
+    let before = [into(&desk, "slot8.sample"), into(&desk, "slot8.sample2")];
+    desk.press("SWAP 1 2");
+    assert_eq!([into(&desk, "slot8.sample2"), into(&desk, "slot8.sample")], before);
+    assert_eq!([desk.value(MATH, "k1"), desk.value(MATH, "k2")], [0.6, 1.0]);
+}
+
+#[test]
+fn a_body_is_dragged_to_another_start() {
+    let mut desk = more(CHAOS);
+    let texts = desk.texts();
+    let letter = texts.iter().find(|(t, at)| t == "B" && at.max.x < 388.0 && at.min.y > 196.0).expect("a body").1;
+    let body = letter.left_center() + vec2(-15.0, 11.0);
+    desk.drag(body, body + vec2(30.0, 0.0));
+    assert!(desk.value(CHAOS, "x2") > 0.05, "{}", desk.value(CHAOS, "x2"));
+    assert_eq!(desk.value(CHAOS, "x1"), 0.0);
+}
+
+#[test]
+fn a_tape_is_held_and_its_bits_are_turned() {
+    let mut desk = more(TURING);
+    let bit = |desk: &Desk| {
+        let texts = desk.texts();
+        texts.into_iter().find(|(_, at)| at.center().distance(pos2(64.0, 246.0)) < 8.0).expect("a bit").0
+    };
+    let before = bit(&desk);
+    desk.click(pos2(64.0, 246.0));
+    desk.wait();
+    assert_ne!(bit(&desk), before);
+    desk.press("HOLD");
+    assert!(desk.value(TURING, "keep") > 0.0);
+    desk.press("HOLD");
+    assert_eq!(desk.value(TURING, "keep"), 0.0);
+}
+
+#[test]
+fn cells_have_a_rule_and_a_first_row() {
+    let mut desk = more(CELLS);
+    // What becomes of three that live.
+    desk.click(pos2(624.0 + 24.5, 270.0 + 26.5));
+    assert_eq!(desk.value(CELLS, "k1"), 158.0);
+    desk.press("CLEAR ROW");
+    // A line over the first cells.
+    desk.drag(pos2(110.0, 206.0), pos2(190.0, 206.0));
+    let row: Vec<f32> = (1..=6).map(|i| desk.value(CELLS, &format!("c{i}"))).collect();
+    assert_eq!(row[..4], [2.0; 4]);
+    assert_eq!(row[5], 1.0);
+}
+
+#[test]
+fn chords_are_added_pulled_recorded_and_removed() {
+    let mut desk = more(CHORDS);
+    let lengths = |desk: &Desk| (1..=6).map(|i| desk.value(CHORDS, &format!("l{i}"))).collect::<Vec<_>>();
+    assert_eq!(lengths(&desk), [2.0, 2.0, 2.0, 2.0, 0.0, 0.0]);
+    desk.press("ADD");
+    assert_eq!(lengths(&desk)[4], 2.0);
+    // The new one is open, and becomes the fourth of the scale.
+    desk.click(pos2(124.0 + 86.4 * 3.5, 486.0));
+    assert_eq!(desk.value(CHORDS, "d5"), 3.0);
+    let edge = pos2(124.0 + 776.0 / 5.0 - 4.0, 224.0);
+    desk.drag(edge, edge + vec2(40.0, 0.0));
+    assert_eq!(lengths(&desk)[0], 3.0);
+    desk.click(pos2(134.0, 240.0));
+    desk.wait();
+    desk.click(pos2(124.0 + 86.4 * 8.0 + 39.0, 486.0));
+    assert_eq!(lengths(&desk), [2.0, 2.0, 2.0, 2.0, 0.0, 0.0]);
+    desk.wait();
+    desk.press("RECORD");
+    for keys in [[53, 57, 60], [55, 59, 62]] {
+        desk.rig.keys(&keys, true);
+        desk.wait();
+        desk.rig.keys(&keys, false);
+        desk.wait();
+    }
+    // F and G in D dorian.
+    assert_eq!([desk.value(CHORDS, "d1"), desk.value(CHORDS, "d2")], [2.0, 3.0]);
+}
+
+#[test]
+fn gates_have_widths() {
+    let mut desk = more(DIVIDE);
+    desk.click(pos2(160.0, 282.0));
+    desk.click(desk.find("25"));
+    assert_eq!(desk.value(DIVIDE, "w1"), 0.25);
+    desk.wait();
+    desk.click(pos2(250.0, 353.0));
+    desk.click(desk.find("AND 1"));
+    assert_eq!(desk.value(DIVIDE, "j2"), 1.0);
+}
+
+#[test]
+fn formulas_are_typed_and_mistakes_are_shown() {
+    let mut desk = more(FORMULA);
+    let formula = |desk: &Desk, i: usize| desk.patch().slots[FORMULA].as_ref().expect("FORMULA").formulas[i].clone();
+    desk.click(pos2(300.0, 367.0));
+    desk.modifiers = Modifiers::COMMAND;
+    desk.key(Key::A);
+    desk.modifiers = Modifiers::NONE;
+    desk.frame(vec![Event::Text("saw(beat".to_owned())]);
+    desk.wait();
+    assert_eq!(formula(&desk, 2).text, "saw(beat");
+    assert_eq!(formula(&desk, 2).runs.as_deref(), Some("a > 0.5"));
+    assert!(desk.texts().iter().any(|(text, _)| text.ends_with("C GOES ON AS IT WAS")));
+    desk.frame(vec![Event::Text(")".to_owned())]);
+    desk.wait();
+    assert_eq!((formula(&desk, 2).text.as_str(), formula(&desk, 2).mistake()), ("saw(beat)", None));
+    // A word goes to the line that was written last.
+    desk.press("vel");
+    assert_eq!(formula(&desk, 2).text, "saw(beat) vel");
+    desk.key(Key::Escape);
+    desk.press("EXAMPLES");
+    desk.press("min(a, b)");
+    assert_eq!(formula(&desk, 2).text, "min(a, b)");
+    desk.press("RENAME KNOBS");
+    desk.click(pos2(knob(2).x, 720.0));
+    desk.frame(vec![Event::Text("Wobble".to_owned())]);
+    desk.key(Key::Enter);
+    desk.wait();
+    let name = desk.patch().slots[FORMULA].as_ref().expect("FORMULA").knob_names[2].to_uppercase();
+    assert!(name.contains("WOBBLE"), "{name}");
+}
+
+/// Whatever plays can be written down, and whatever moves can be drawn.
+#[test]
+fn modules_become_steps_and_curves() {
+    let patch = demo::more();
+    for slot in 0..16 {
+        let mut free = patch.clone();
+        free.slots[CURVE] = None;
+        let Some(module) = free.slots[slot].clone() else { continue };
+        let mut desk = Desk::new(&free, MODULE, slot);
+        for (button, kind) in [("TO STEPS", Kind::Steps), ("TO CURVE", Kind::Curve)] {
+            if desk.says(button) {
+                desk.press(button);
+                let made = desk.patch().slots[CURVE].clone().unwrap_or_else(|| panic!("{}", module.kind.name()));
+                assert_eq!(made.kind, kind);
+                assert_eq!(desk.view.place(), (MODULE, CURVE));
+                let any = (1..=16).filter(|i| desk.value(CURVE, &format!("s{i}")) > 0.5).count();
+                assert!(any >= 2, "{}: {any}", module.kind.name());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_midi_page_sends_learns_and_sets_the_scale() {
+    let mut patch = demo::more();
+    patch.outs.clear();
+    let mut desk = Desk::new(&patch, MIDI, 0);
+    desk.press("+ OUTPUT");
+    desk.press("10 LOOP");
+    desk.press("HOST MIDI");
+    let out = desk.patch().outs[0].clone();
+    assert_eq!((out.slot, out.channel, out.velocity), (9, 0, 1.0));
+    // Channel, octave, mute.
+    desk.click(pos2(520.0, 182.0));
+    desk.press("7");
+    desk.click(pos2(620.0, 182.0));
+    desk.press("-1");
+    desk.click(pos2(1080.0, 182.0));
+    desk.wait();
+    let out = desk.patch().outs[0].clone();
+    assert_eq!((out.channel, out.octave, out.muted), (6, -1, true));
+    desk.press("DEL");
+    assert_eq!(desk.patch().outs.len(), 0);
+
+    desk.click(pos2(40.0 + 151.5 * 5.5, 545.0));
+    desk.wait();
+    assert!(desk.says("MOVE IT NOW"));
+    desk.rig.player.control(0, Controller::Cc(21), 0.4);
+    desk.wait();
+    assert_eq!(desk.patch().midi[5], Some(Controller::Cc(21)));
+    desk.wait();
+    assert!(desk.says("CC 21"));
+
+    desk.click(pos2(40.0 + 62.0 * 7.0 + 27.0, 676.0));
+    desk.wait();
+    assert!(desk.says("G DORIAN · EVERY NOTE THAT A MODULE MAKES STAYS IN IT"));
+    desk.press("FOLLOW CHORD");
+    let patch = desk.patch();
+    assert!(patch.all[zerosize_xmod_modules::ALL.find("follow").expect("there is one")] > 0.9);
+}
+
 /// Every arc, line and point in the accent colour near a knob lies on the circle of its ring.
 #[test]
 fn what_moves_a_knob_is_drawn_on_its_ring() {
@@ -354,7 +561,16 @@ fn flat(shape: &Shape) -> Vec<&Shape> {
 /// Clicks, drags and keys everywhere: nothing panics, and the patch stays one that can be saved.
 #[test]
 fn nothing_breaks_under_a_cat() {
-    let mut desk = Desk::new(&demo::patch(), HOME, 0);
+    play_about(&demo::patch());
+}
+
+#[test]
+fn nothing_breaks_under_another_cat() {
+    play_about(&demo::more());
+}
+
+fn play_about(patch: &Patch) {
+    let mut desk = Desk::new(patch, HOME, 0);
     let mut seed = 0x1234_5678_9abc_def1_u64;
     let mut die = move |n: u64| {
         seed ^= seed << 13;

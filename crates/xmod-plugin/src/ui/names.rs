@@ -1,8 +1,10 @@
 //! What things are called, and what is connected with what.
 
-use zerosize_xmod_modules::{ALL, INS, Input, Kind, MACROS, OUTPUTS, Patch, RouteFrom, RouteTo, SLOTS};
+use zerosize_xmod_modules::{
+    ALL, Controller, INS, Input, KNOBS, Kind, MACROS, MIDI_INS, OUTPUTS, Patch, RouteFrom, RouteTo, SLOTS,
+};
 
-use crate::seat::Seat;
+use crate::seat::{Seat, input_name, knob_name};
 
 pub const LETTERS: [&str; OUTPUTS] = ["A", "B", "C", "D"];
 
@@ -54,6 +56,7 @@ pub fn sources(patch: &Patch) -> Vec<RouteFrom> {
         .flat_map(|slot| (0..OUTPUTS).map(move |output| RouteFrom::Slot(slot as u8, output as u8)))
         .chain((0..MACROS).map(|i| RouteFrom::Macro(i as u8)))
         .chain((0..INS).map(|i| RouteFrom::In(i as u8)))
+        .chain((0..MIDI_INS).filter(|i| patch.midi[*i].is_some()).map(|i| RouteFrom::Midi(i as u8)))
         .collect()
 }
 
@@ -73,6 +76,7 @@ pub fn source(patch: &Patch, from: RouteFrom) -> String {
         }
         RouteFrom::Macro(i) => patch.macro_names[usize::from(i)].clone(),
         RouteFrom::In(i) => format!("XMOD IN {}", i + 1),
+        RouteFrom::Midi(i) => patch.midi[usize::from(i)].map_or_else(|| format!("MIDI {}", i + 1), Controller::name),
     }
 }
 
@@ -85,22 +89,13 @@ pub fn is_bipolar(patch: &Patch, from: RouteFrom) -> bool {
         }
         RouteFrom::Macro(_) => false,
         RouteFrom::In(_) => true,
-    }
-}
-
-/// The name of an input on the page, and its id in routes.
-pub const fn input(kind: Kind, input: Input) -> (&'static str, &'static str) {
-    match input {
-        Input::Clock if matches!(kind, Kind::Env) => ("GATE", "clock"),
-        Input::Clock => ("CLOCK", "clock"),
-        Input::Reset => ("RESET", "reset"),
-        Input::Sample => ("SAMPLE", "sample"),
+        RouteFrom::Midi(i) => patch.midi[usize::from(i)] == Some(Controller::Bend),
     }
 }
 
 /// Whether a route ends at an input that listens for pulses or takes the whole value.
 pub fn is_input(to: &RouteTo) -> bool {
-    matches!(to, RouteTo::Slot(_, id) if matches!(id.as_str(), "clock" | "reset" | "sample"))
+    matches!(to, RouteTo::Slot(_, id) if Input::ALL.iter().any(|input| input.id() == id))
 }
 
 /// What a route ends at, within its module.
@@ -108,12 +103,15 @@ pub fn setting(patch: &Patch, to: &RouteTo) -> String {
     match to {
         RouteTo::Slot(slot, id) => {
             let Some(module) = &patch.slots[usize::from(*slot)] else { return "EMPTY".to_owned() };
-            let inputs = module.kind.inputs().iter().map(|i| input(module.kind, *i));
-            if let Some((name, _)) = inputs.into_iter().find(|(_, input)| input == id) {
-                return name.to_owned();
+            if let Some(input) = module.kind.inputs().iter().find(|input| input.id() == id) {
+                return input_name(module.kind, *input).to_owned();
             }
             let table = module.kind.table();
-            match table.find(id).and_then(|i| table.get(i)) {
+            let index = table.find(id);
+            if let Some(knob) = index.filter(|index| *index < KNOBS) {
+                return knob_name(module, knob);
+            }
+            match index.and_then(|i| table.get(i)) {
                 Some((param, Some(step))) => format!("{} {}", param.name, step + 1),
                 Some((param, None)) => param.name.to_owned(),
                 None => "?".to_owned(),

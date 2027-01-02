@@ -4,14 +4,15 @@ use egui::{Rect, Sense, Stroke, Ui, pos2, vec2};
 use zerosize_ui::{Button, Label, Type, tracked_width};
 use zerosize_xmod_modules::{Input, KNOBS, Kind, NotesFrom, OUTPUTS, Route, RouteFrom, RouteTo, SLOTS, Slot, Span};
 
+use crate::seat::{input_name, knob_name};
+
 use super::{
-    Cx, L, MATRIX, MODULE, Named, R, State, base, draw, home, matrix, names,
+    Cx, L, MATRIX, MODULE, Named, R, State, base, draw,
+    editors::{self, DISPLAY, now},
+    home, matrix, names,
     scopes::{self, Envelope},
-    steps,
 };
 
-/// Where the display of a module is.
-const DISPLAY: Rect = Rect { min: pos2(40.0, 196.0), max: pos2(900.0, 544.0) };
 /// The column with the inputs and outputs.
 const SIDE: f32 = 940.0;
 
@@ -37,13 +38,13 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State) {
         Kind::Lfo => lfo(ui, cx, st, module),
         Kind::Env => env(ui, cx, st, module),
         Kind::Hold => hold(ui, cx, st, module),
-        Kind::Steps => steps::show(ui, cx, st, module, DISPLAY),
+        _ => editors::show(ui, cx, st, module),
     }
     inputs(ui, cx, st, module);
     outputs(ui, cx, st, module);
     draw::rule(ui, [L, R], 570.0, cx.skin.line());
     knobs(ui, cx, st, module);
-    tools(ui, cx, st, module);
+    buttons(ui, cx, st, module);
 }
 
 /// All slots in a row.
@@ -82,18 +83,52 @@ const KINDS: [&str; Kind::ALL.len()] = {
     names
 };
 
+/// Settings that say what the module listens to, which have their places among the inputs.
+const BESIDE: [&str; 2] = ["from", "starts"];
+
+/// Settings that have their places among the buttons, or in the display.
+const HIDDEN: [&str; 21] = [
+    "phrase",
+    "seed",
+    "retrigger",
+    "keep",
+    "order",
+    "sustain",
+    "l1",
+    "l2",
+    "l3",
+    "l4",
+    "l5",
+    "l6",
+    "r1",
+    "r2",
+    "r3",
+    "r4",
+    "r5",
+    "r6",
+    "r7",
+    "r8",
+    "input",
+];
+
 fn title(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
     let slot = st.slot;
     let style = Type::TITLE.sized(38.0);
-    let width = tracked_width(ui.painter(), style, &module.name).clamp(120.0, 300.0);
+    // The settings beside it need their room.
+    let id = ui.scope_id().with("width of the settings");
+    let settings = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(0.0);
+    let most = (SIDE - 60.0 - L - settings).clamp(150.0, 300.0);
+    let width = tracked_width(ui.painter(), style, &module.name).clamp(120.0, most);
     let at = draw::rect(L, 126.0, width, 52.0);
     let what = Named::Slot(slot);
     if st.rename.as_ref().is_none_or(|(named, _)| *named != what) {
-        draw::place(ui, at.with_max_x(R), |ui| ui.add(Label::title(&module.name).style(style)));
+        draw::place(ui, at.with_max_x(R), |ui| {
+            ui.add(Label::title(&draw::clip(ui, &module.name, style, width + 1.0)).style(style))
+        });
     }
     draw::name(ui, cx, st, at, what, &module.name, style);
     let row = draw::rect((at.right() + 30.0).max(L + 190.0), 142.0, 690.0, 30.0);
-    draw::place(ui, row, |ui| {
+    let end = draw::place(ui, row, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 22.0;
             let span = Span::Choice(&KINDS);
@@ -108,25 +143,28 @@ fn title(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
                     }
                 });
             }
-            for (index, param) in module.kind.table().single.iter().enumerate().skip(KNOBS) {
-                // These have their places among the inputs and the buttons.
-                if !["phrase", "seed", "retrigger"].contains(&param.id) {
-                    choice(ui, cx, st, module, index);
-                }
+            let all = module.kind.table().single.iter().enumerate().skip(KNOBS);
+            let shown = all.filter(|(_, param)| !HIDDEN.contains(&param.id) && !BESIDE.contains(&param.id));
+            let shown: Vec<usize> = shown.map(|(index, _)| index).collect();
+            for index in &shown {
+                choice(ui, cx, st, module, *index, shown.len() < 3);
             }
-        });
+            ui.min_rect().right()
+        })
+        .inner
     });
+    ui.data_mut(|data| data.insert_temp(id, end - row.left()));
 }
 
 /// A stepper for one of the module's settings.
-fn choice(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot, index: usize) {
+fn choice(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot, index: usize, lists: bool) {
     let (Some((param, _)), Some(span)) = (module.kind.table().get(index), module.kind.span(index, &module.values))
     else {
         return;
     };
     let slot = st.slot;
     let start = ui.cursor().min;
-    if let Some(x) = draw::stepper(ui, param.name, span, module.values[index], (slot, param.id)) {
+    if let Some(x) = draw::stepper_with(ui, param.name, span, module.values[index], (slot, param.id), lists) {
         set(cx, slot, index, x);
     }
     let place = Rect::from_min_max(start, pos2(ui.cursor().min.x - 22.0, start.y + 30.0));
@@ -143,7 +181,7 @@ pub fn set(cx: &Cx, slot: usize, index: usize, x: f32) {
 }
 
 /// Turns a knob by the display: the host's parameter, as if it was the knob itself.
-fn turn(cx: &Cx, response: &egui::Response, moves: &[(usize, f32)], slot: usize) {
+pub fn turn(cx: &Cx, response: &egui::Response, moves: &[(usize, f32)], slot: usize) {
     for (knob, by) in moves {
         let param = &cx.params.slots[slot].knobs[*knob].value;
         if response.drag_started() {
@@ -169,7 +207,7 @@ fn inputs(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
     let mut y = 142.0;
     for input in module.kind.inputs() {
         y += 32.0;
-        let (name, id) = names::input(module.kind, *input);
+        let (name, id) = (input_name(module.kind, *input), input.id());
         let to = RouteTo::Slot(slot as u8, id.to_owned());
         draw::left(ui, pos2(SIDE, y), name, Type::SUBLABEL, cx.skin.ink_2());
         let at = draw::rect(SIDE + 100.0, y - 13.0, 200.0, 26.0);
@@ -179,8 +217,8 @@ fn inputs(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
         let quiet = match (input, &phrase) {
             (_, Some((index, span))) if span.at(module.values[*index]) < 0.5 => "NEVER".to_owned(),
             (_, Some((index, span))) => format!("EVERY {}", span.text(module.values[*index])),
-            (Input::Clock, _) if module.kind != Kind::Env => "SONG".to_owned(),
-            (Input::Sample, _) => "NOISE".to_owned(),
+            (Input::Clock, _) if !matches!(module.kind, Kind::Env | Kind::Math) => "SONG".to_owned(),
+            (Input::Sample, _) if module.kind == Kind::Hold => "NOISE".to_owned(),
             _ => "NOT USED".to_owned(),
         };
         let text = match movers.as_slice() {
@@ -192,6 +230,11 @@ fn inputs(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
             listen(cx, st, at, to.clone(), phrase, if phrase.is_some() { None } else { Some(quiet) });
         }
         st.targets.push((at, to));
+    }
+    for param in module.kind.table().single.iter().filter(|param| BESIDE.contains(&param.id)) {
+        y += 32.0;
+        draw::left(ui, pos2(SIDE, y), param.name, Type::SUBLABEL, cx.skin.ink_2());
+        editors::pick(ui, st, module, draw::rect(SIDE + 100.0, y - 13.0, 200.0, 26.0), param.id);
     }
     // What plays it.
     y += 32.0;
@@ -222,7 +265,7 @@ fn inputs(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
 }
 
 /// Opens the list of what an input can hear: how often it starts again by itself, or `quiet`, and all sources.
-fn listen(cx: &Cx, st: &mut State, at: Rect, to: RouteTo, phrase: Option<(usize, Span)>, quiet: Option<String>) {
+pub fn listen(cx: &Cx, st: &mut State, at: Rect, to: RouteTo, phrase: Option<(usize, Span)>, quiet: Option<String>) {
     let slot = st.slot;
     let phrases = phrase.and_then(|(_, span)| span.steps()).unwrap_or(0);
     let last = (phrases.max(2) - 1) as f32;
@@ -264,7 +307,8 @@ pub fn listeners(cx: &Cx, slot: usize) -> Vec<String> {
 
 fn outputs(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
     let (slot, skin) = (st.slot, cx.skin);
-    let top = 142.0 + 32.0 * (module.kind.inputs().len() + 1) as f32 + 36.0;
+    let beside = module.kind.table().single.iter().filter(|param| BESIDE.contains(&param.id)).count();
+    let top = 142.0 + 32.0 * (module.kind.inputs().len() + beside + 1) as f32 + 36.0;
     section(ui, cx, top, "OUT");
     let rows = OUTPUTS + usize::from(module.kind.plays());
     let height = ((548.0 - top - 14.0) / rows as f32).min(43.0);
@@ -371,15 +415,22 @@ fn knobs(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
         let moved = moved(cx, &to, base(cx, slot, knob), Some(cx.now.heard[slot][knob]));
         let top = pos2(L + 150.0 * (knob as f32 + 0.5), 584.0);
         let number = (knob + 1).to_string();
+        let label = knob_name(module, knob);
         let value = &cx.params.slots[slot].knobs[knob].value;
         let start = param.span.from(param.start);
-        let dial = draw::Dial { number: &number, label: param.name, span, start, moved, target: to.clone() };
+        let dial = draw::Dial { number: &number, label: &label, span, start, moved, target: to.clone() };
         draw::knob(ui, cx, st, top, value, dial);
         mover(ui, cx, st, pos2(top.x, 744.0), &to);
+        if st.naming && module.kind == Kind::Formula {
+            let place = Rect::from_center_size(pos2(top.x, top.y + 124.0), vec2(130.0, 30.0));
+            editors::pick(ui, st, module, draw::rect(top.x + 38.0, 582.0, 78.0, 22.0), &format!("r{}", knob + 1));
+            draw::outline(ui, place, cx.skin.accent);
+            draw::name(ui, cx, st, place, Named::Knob(slot, knob), &label, Type::SUBLABEL);
+        }
     }
 }
 
-fn tools(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
+fn buttons(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
     let slot = st.slot;
     draw::place(ui, draw::rect(L, 806.0, R - L, 40.0), |ui| {
         ui.horizontal(|ui| {
@@ -387,15 +438,12 @@ fn tools(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
             if let Some(index) = module.kind.table().find("seed")
                 && ui.add(Button::new("NEW SEED")).clicked()
             {
-                // Any other one. Time is as good a die as there is for a click.
-                let time =
-                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_micros());
-                let span = Span::Whole(0, 9999);
-                set(cx, slot, index, span.from((time % 9999 + 1) as f32));
+                set(cx, slot, index, Span::Whole(0, 9999).from((editors::chance() % 9999 + 1) as f32));
             }
             for index in ["seed", "retrigger"].into_iter().filter_map(|id| module.kind.table().find(id)) {
-                choice(ui, cx, st, module, index);
+                choice(ui, cx, st, module, index, true);
             }
+            editors::tools(ui, cx, st, module);
             if ui.add(Button::new("MONITOR").active(module.monitor)).clicked() {
                 cx.edit(|patch| patch.slots[slot].iter_mut().for_each(|m| m.monitor = !m.monitor));
             }
@@ -431,17 +479,12 @@ fn tools(ui: &mut Ui, cx: &Cx, st: &mut State, module: &Slot) {
         });
     });
     if module.kind == Kind::Steps {
-        steps::pages(ui, &mut st.steps, draw::rect(880.0, 808.0, R - 880.0, 40.0));
+        editors::pages(ui, &mut st.look.steps, draw::rect(880.0, 808.0, R - 880.0, 40.0));
     }
 }
 
-fn now(ui: &Ui, cx: &Cx, at: Rect, x: f32) {
-    let x = at.left() + x * at.width();
-    ui.painter().vline(x, at.top()..=at.bottom(), Stroke::new(1.5_f32, cx.skin.accent));
-}
-
 /// Writes the bars and beats under a display.
-fn ruler(ui: &Ui, cx: &Cx, at: Rect, stretch: zerosize_xmod_modules::Stretch) {
+pub fn ruler(ui: &Ui, cx: &Cx, at: Rect, stretch: zerosize_xmod_modules::Stretch) {
     for i in 0..4 {
         let beat = stretch.from + stretch.beats * f64::from(i) / 4.0;
         // A cent of a beat is as good as on it.

@@ -3,14 +3,16 @@
 
 mod draw;
 mod editor;
+mod editors;
 mod history;
 mod home;
 mod matrix;
+mod midi;
 mod module;
 mod names;
+mod past;
 mod scopes;
 mod size;
-mod steps;
 
 use std::{
     sync::{
@@ -29,6 +31,7 @@ use zerosize_xmod_modules::{ALL, KNOBS, Patch, RouteFrom, RouteTo, Slot};
 use crate::{params::XmodParams, shared::Telemetry};
 use history::History;
 use names::Link;
+use past::Past;
 use scopes::Scopes;
 use size::Size;
 
@@ -39,10 +42,11 @@ pub const SKIN: Skin = Skin::STUDIO;
 /// The size that everything is laid out for.
 pub const DESIGN: (u32, u32) = (1280, 960);
 /// The pages.
-pub const TABS: [&str; 4] = ["HOME", "MODULE", "MATRIX", "XMOD"];
+pub const TABS: [&str; 5] = ["HOME", "MODULE", "MATRIX", "MIDI", "XMOD"];
 const MODULE: usize = 1;
 const MATRIX: usize = 2;
-const XMOD: usize = 3;
+const MIDI: usize = 3;
+const XMOD: usize = 4;
 
 /// The left and the right edge of all pages.
 const L: f32 = 40.0;
@@ -92,6 +96,8 @@ struct Menu {
 enum Named {
     Slot(usize),
     Macro(usize),
+    /// A knob of a FORMULA.
+    Knob(usize, usize),
 }
 
 /// What the editor remembers between frames.
@@ -110,7 +116,10 @@ struct State {
     rename: Option<(Named, String)>,
     /// A module that was copied.
     copied: Option<Slot>,
-    steps: steps::Look,
+    look: editors::Look,
+    past: Past,
+    /// Names of the knobs of a FORMULA can be changed.
+    naming: bool,
     note: Option<(String, f64)>,
     loads: u32,
 }
@@ -171,10 +180,12 @@ impl View {
         if loads != st.loads {
             // Another project: what was open may be gone.
             st.loads = loads;
-            (st.menu, st.rename, st.carry) = (None, None, None);
+            (st.menu, st.rename, st.carry, st.look.learn) = (None, None, None, None);
         }
         history::keys(ui, &cx, st);
         st.scopes.follow(&cx);
+        st.past.follow(&cx.now);
+        editors::Learn::follow(ui, &cx, st);
         st.targets.clear();
 
         faceplate(ui);
@@ -182,6 +193,7 @@ impl View {
         match st.tab {
             MODULE => module::show(ui, &cx, st),
             MATRIX => matrix::show(ui, &cx, st),
+            MIDI => midi::show(ui, &cx, st),
             XMOD => cx.params.xmod.show(ui, metrics::content_rect(ui.max_rect())),
             _ => home::show(ui, &cx, st),
         }
@@ -208,8 +220,8 @@ fn header(ui: &mut Ui, cx: &Cx, st: &mut State) {
         let i = ALL.find(id).unwrap_or(0);
         ALL.get(i).map_or_else(String::new, |(param, _)| param.span.text(cx.patch.all[i]))
     };
-    let (key, scale) = (format!("{} {}", all("key"), all("scale")), cx.now);
-    let clock = format!("{:.0} · BAR {:.0}", scale.tempo, (scale.beat / scale.bar).floor() + 1.0);
+    let key = format!("{} {}", all("key"), all("scale"));
+    let clock = format!("{:.0} · BAR {:.0}", cx.now.tempo, (cx.now.beat / cx.now.bar).floor() + 1.0);
     let can = st.history.can();
     let (mut step, mut run) = (None, cx.params.run.value());
     Header::new("XMOD").show(

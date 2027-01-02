@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use triple_buffer::Input;
-use zerosize_xmod::{Clock, Format, LateValue, Later, Note};
-use zerosize_xmod_modules::{Place, Rack};
+use zerosize_xmod::{Clock, Format, LateInput, LateValue, Later, Note};
+use zerosize_xmod_modules::{Controller, Place, Rack, SLOTS};
 
 use crate::{
     params::{Controls, XmodParams},
@@ -15,6 +15,8 @@ use crate::{
 /// Notes that can wait for their time, and those of one block.
 const WAITING: usize = 4096;
 const NOTES: usize = 1024;
+/// Notes of one block for the host.
+const SENT: usize = 2048;
 /// Updates of the window per second.
 const TELEMETRY_HZ: f64 = 90.0;
 
@@ -40,6 +42,13 @@ pub struct Player {
     /// The host's notes and controls, which wait for what other plugins send.
     notes: Later<Note>,
     controls: LateValue<Controls>,
+    /// Wheels and controllers, and the sidechain, which wait too.
+    moves: Later<(Controller, f32)>,
+    side: LateInput,
+    /// The sidechain of this block.
+    heard: [Vec<f32>; 2],
+    /// The notes of the last block for the host, by their frames.
+    sent: Vec<(usize, Note)>,
     /// What the rack was told last.
     applied: Controls,
     /// The notes of this block.
@@ -69,6 +78,10 @@ impl Default for Player {
             wiring: Wiring::default(),
             notes: Later::new(WAITING),
             controls: LateValue::new(),
+            moves: Later::new(WAITING),
+            side: LateInput::new(),
+            heard: Default::default(),
+            sent: Vec::with_capacity(SENT),
             applied: Controls::default(),
             due: Vec::with_capacity(NOTES),
             now: 0,
@@ -92,6 +105,8 @@ impl Player {
         self.rack = Some(Rack::new(rate, &self.params.patch()));
         self.applied = self.params.controls();
         let buffer = buffer.max(1);
+        self.heard = [(); 2].map(|()| Vec::with_capacity(buffer));
+        self.side.clear();
         let format = Format { host_rate: rate, engine_rate: rate, host_buffer: buffer, engine_buffer: buffer };
         let seat = &self.params.xmod;
         seat.describe(&self.params.shared.patch());
@@ -111,6 +126,7 @@ impl Player {
     /// Ends all notes, as after a jump of the song.
     pub fn reset(&mut self) {
         self.notes.clear();
+        self.side.clear();
         if let Some(rack) = &mut self.rack {
             rack.panic();
         }
@@ -132,8 +148,21 @@ impl Player {
         }
     }
 
-    /// Plays a block. Returns `false` if it was not started. Never waits or allocates.
-    pub fn process(&mut self, song: Song, [left, right]: [&mut [f32]; 2]) -> bool {
+    /// Takes a move of a wheel or a controller, like [`note`](Self::note).
+    pub fn control(&mut self, frame: u32, controller: Controller, value: f32) {
+        let when = self.now + u64::from(frame) + u64::from(self.wiring.wait.frames());
+        // If there are thousands of them, one less is not heard.
+        self.moves.push(when, (controller, value)).ok();
+    }
+
+    /// The notes of the last block for the host, in the order of their frames.
+    pub fn host_notes(&self) -> impl Iterator<Item = Note> {
+        self.sent.iter().map(|(_, note)| *note)
+    }
+
+    /// Plays a block. `side` is the sidechain, if the host has something there. Returns `false` if it was not started.
+    /// Never waits or allocates.
+    pub fn process(&mut self, song: Song, side: Option<[&[f32]; 2]>, [left, right]: [&mut [f32]; 2]) -> bool {
         let wait = self.wait();
         let Self { params, wiring, due, .. } = self;
         let Some(rack) = &mut self.rack else { return false };
@@ -146,6 +175,8 @@ impl Player {
         if params.shared.take_panic() {
             rack.panic();
         }
+        let restarts = params.shared.take_restarts();
+        (0..SLOTS).filter(|slot| restarts >> slot & 1 == 1).for_each(|slot| rack.restart(slot));
         rack.set_run(params.run.value());
         let controls = self.controls.next(self.now, params.controls(), wait);
         controls.changes(&self.applied, rack);
@@ -158,6 +189,16 @@ impl Player {
         {
             due.push(at(note, when.saturating_sub(self.now) as u32));
         }
+        while let Some((when, (controller, value))) = self.moves.pop_before(end) {
+            rack.control(when.saturating_sub(self.now) as u32, controller, value);
+        }
+        self.heard.iter_mut().for_each(Vec::clear);
+        for i in 0..frames.min(self.heard[0].capacity()) {
+            let frame = side.map_or([0.0; 2], |side| side.map(|lane| lane.get(i).copied().unwrap_or(0.0)));
+            let late = self.side.next(frame, wait);
+            self.heard.iter_mut().zip(late).for_each(|(lane, x)| lane.push(x));
+        }
+        rack.sidechain(self.heard.each_ref().map(Vec::as_slice));
 
         let Song { at, tempo, bar } = song;
         let beats_per_frame = tempo / (60.0 * self.rate);
@@ -179,6 +220,10 @@ impl Player {
         }
         due.clear();
         self.now = end;
+        self.sent.clear();
+        self.sent.extend(rack.host_notes().iter().copied().enumerate().take(SENT));
+        // An end and a start in the same frame stay as they came.
+        self.sent.sort_unstable_by_key(|(i, note)| (note.frame(), *i));
 
         if self.until_report <= frames {
             self.telemetry.input_buffer_mut().write(rack, tempo, bar, place.is_some());

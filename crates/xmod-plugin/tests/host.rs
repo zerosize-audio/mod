@@ -52,7 +52,7 @@ fn heard(notes: NotesFrom) -> Slot {
 }
 
 #[test]
-fn it_is_an_instrument_without_inputs() {
+fn it_is_an_instrument_with_a_sidechain() {
     clap::alone();
     assert_eq!(ids(), [ID]);
     let p = Instance::new(ID, 48_000.0);
@@ -62,9 +62,9 @@ fn it_is_an_instrument_without_inputs() {
     // SAFETY: the extensions belong to the living plugin.
     let counts = unsafe {
         let (audio, notes) = (audio.count.expect("count"), notes.count.expect("count"));
-        [audio(p.0, true), audio(p.0, false), notes(p.0, true)]
+        [audio(p.0, true), audio(p.0, false), notes(p.0, true), notes(p.0, false)]
     };
-    assert_eq!(counts, [0, 1, 1]);
+    assert_eq!(counts, [1; 4]);
     assert!(play(&p, 4.0, Some(60)).iter().all(|x| *x == 0.0), "nothing is there, so nothing is heard");
 }
 
@@ -88,6 +88,63 @@ fn keys_and_patterns_open_envelopes() {
     assert!((31..=32).contains(&open.len()), "{}", open.len());
     // The first frame of an opening envelope is still zero.
     assert!(open.iter().all(|i| i % 6000 <= 64), "{open:?}");
+}
+
+#[test]
+fn notes_go_to_the_host_and_end() {
+    clap::alone();
+    let p = Instance::new(ID, 48_000.0);
+    load(&p, &demo::project(saved(&p), &demo::more()));
+    let mut sent = Vec::new();
+    for block in 0..400 {
+        p.exchange(512, Some(f64::from(block) * 512.0 / 24_000.0), None, None, &mut sent);
+    }
+    // HARMONY on the first channel, THEME on the second. The third is muted.
+    let on = |channel| sent.iter().filter(|(on, c, _)| *on && *c == channel).count();
+    assert!(on(0) >= 9 && on(1) >= 4, "{sent:?}");
+    assert!(sent.iter().all(|(_, channel, _)| *channel < 2));
+    // The song stops, and nothing hangs.
+    for _ in 0..20 {
+        p.exchange(512, None, None, None, &mut sent);
+    }
+    let mut held = std::collections::BTreeMap::new();
+    for (on, channel, key) in sent {
+        *held.entry((channel, key)).or_insert(0) += if on { 1 } else { -1 };
+    }
+    assert!(held.values().all(|count| *count <= 0), "{held:?}");
+}
+
+#[test]
+fn controllers_and_the_sidechain_move_things() {
+    clap::alone();
+    let p = Instance::new(ID, 48_000.0);
+    // What is heard is an envelope's peak, here nothing but what comes in.
+    let listen = |route: Option<&str>, midi: Option<[u8; 3]>| {
+        let mut patch = Patch::default();
+        patch.slots[0] = Some(heard(NotesFrom::Keys).with("k4", 1.0));
+        patch.slots[1] = Some(Slot::new(Kind::Follow));
+        patch.midi[2] = Some(zerosize_xmod_modules::Controller::Cc(74));
+        if let Some(from) = route {
+            patch.route(from, "slot1.k5", -1.0).expect("both ends are there");
+        }
+        load(&p, &demo::project(saved(&p), &patch));
+        let mut out = 0.0;
+        for block in 0..60 {
+            let first = block == 0;
+            let note = first.then_some(60);
+            let beat = Some(f64::from(block) * 512.0 / 24_000.0);
+            out = p.exchange(512, beat, note, midi.filter(|_| first), &mut Vec::new())[0][511];
+        }
+        out
+    };
+    let still = listen(Some("midi3"), None);
+    assert!(still > 0.2, "{still}");
+    let moved = listen(Some("midi3"), Some([0xB0, 74, 127]));
+    assert!(moved < 0.5 * still, "{still} {moved}");
+    let other = listen(Some("midi3"), Some([0xB0, 75, 127]));
+    assert!(other < 0.5 * still, "CC 74 stays where it was: {other}");
+    let followed = listen(Some("slot2.a"), None);
+    assert!(followed < 0.8 * still, "{still} {followed}");
 }
 
 #[test]

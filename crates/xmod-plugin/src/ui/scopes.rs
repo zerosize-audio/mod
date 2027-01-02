@@ -4,7 +4,10 @@
 use egui::{Rect, Ui, pos2, vec2};
 use zerosize_xmod_modules::{DIVISIONS, Kind, Patch, Program, SLOTS, Slot, Stretch, Trace, bend};
 
-use super::{Cx, MODULE, draw};
+use super::{
+    Cx, MODULE, draw,
+    editors::{Values, curve},
+};
 
 /// Points of a small display, and of the one in the editor.
 const SMALL: usize = 192;
@@ -43,12 +46,23 @@ fn length(module: &Slot, bar: f64, tempo: f64) -> f64 {
     };
     let division = |index: usize| DIVISIONS[at(index) as usize].beats(bar);
     let of = |id: &str| module.kind.table().find(id).unwrap_or(0);
+    let step = || division(of("step"));
     let length = match module.kind {
         Kind::Lfo if at(of("mode")) > 0.5 => 2.0 * tempo / 60.0 / at(0).max(1e-3),
         Kind::Lfo => 2.0 * division(0),
         Kind::Hold => 16.0 * division(0),
         Kind::Steps => at(0) * division(of("step")),
-        Kind::Env => bar,
+        Kind::Env | Kind::Follow | Kind::Keys => bar,
+        Kind::Curve => division(of("length")) / curve::speed(module),
+        Kind::Drift => 8.0 * division(0),
+        Kind::Euclid => (0..4).map(|ring| at(of(&format!("l{}", ring + 1)))).fold(1.0, f64::max) * step(),
+        Kind::Arp | Kind::Cells => 16.0 * step(),
+        Kind::Melody => 4.0 * f64::from(1 << at(of("length")) as u32) * bar,
+        Kind::Math | Kind::Echo | Kind::Formula => 2.0 * bar,
+        Kind::Chaos => 4.0 * division(0),
+        Kind::Turing => at(0) * step(),
+        Kind::Chords => (1..=16).map(|i| at(of(&format!("l{i}")))).sum::<f64>().max(1.0) * step(),
+        Kind::Divide => 32.0 * step(),
     };
     // A song of several hours is the most that there is to show.
     length.clamp(1e-4, 4096.0)
@@ -68,7 +82,9 @@ impl Scopes {
         let module = self.patch.slots[slot].as_ref()?;
         let (bar, tempo) = (cx.now.bar.max(0.25), cx.now.tempo.max(1.0));
         let beats = length(module, bar, tempo);
-        let from = if beats < SHORTEST { 0.0 } else { (cx.now.beat / beats).floor() * beats };
+        // It starts again with each phrase, so the display does too.
+        let phrase = Values(module).phrase(bar).map_or(0.0, |phrase| (cx.now.beat / phrase).floor() * phrase);
+        let from = if beats < SHORTEST { 0.0 } else { phrase + ((cx.now.beat - phrase) / beats).floor() * beats };
         let stretch = Stretch { from, beats, tempo, bar };
         let points = if tab == MODULE { LARGE } else { SMALL };
         let place = &mut self.slots[slot];
@@ -96,16 +112,29 @@ pub fn mini(ui: &Ui, cx: &Cx, scopes: &mut Scopes, slot: usize, at: Rect) {
     let (ink, dim, accent) = (cx.skin.ink, cx.skin.ink_off(), cx.skin.accent);
     if module.kind == Kind::Env {
         let shape = Envelope::new(module);
-        draw::curve(ui, at, (0..=64).map(|i| shape.at(i as f32 / 64.0)).collect::<Vec<_>>().into_iter(), 1.6, ink);
-        // How far it is open.
-        let y = at.bottom() - cx.now.outputs[slot][0].clamp(0.0, 1.0) * at.height();
-        ui.painter().circle_filled(pos2(at.right(), y), 2.5, accent);
+        let (curve, meter) = (at.with_max_x(at.right() - 9.0), at.with_min_x(at.right() - 3.0));
+        draw::curve(ui, curve, (0..=64).map(|i| shape.at(i as f32 / 64.0)).collect::<Vec<_>>().into_iter(), 1.6, ink);
+        // How far it is open. Which stage it is in is not known here, so this stands beside the curve.
+        let open = cx.now.outputs[slot][0].clamp(0.0, 1.0);
+        ui.painter().rect_filled(meter, 1, cx.skin.line());
+        ui.painter().rect_filled(meter.with_min_y(at.bottom() - open * at.height()), 1, accent);
+        return;
+    }
+    if matches!(module.kind, Kind::Follow | Kind::Keys) {
+        // Nobody knows what comes, so this is how it stands now.
+        for (output, x) in [0.0, 0.25, 0.5, 0.75].into_iter().enumerate() {
+            let value = cx.now.outputs[slot][output].abs().clamp(0.0, 1.0);
+            let place = Rect::from_min_size(at.min + vec2(x * at.width(), 0.0), vec2(at.width() * 0.18, at.height()));
+            ui.painter().rect_filled(place, 1, cx.skin.line());
+            let bar = place.with_min_y(at.bottom() - value.max(0.06) * at.height());
+            ui.painter().rect_filled(bar, 1, if output == 0 { accent } else { ink });
+        }
         return;
     }
     let beat = cx.now.beat;
     let Some(scope) = scopes.get(cx, slot, 0) else { return };
     let now = scope.now(beat);
-    if module.kind == Kind::Steps {
+    if module.kind.plays() && scope.trace.notes(slot).next().is_some() {
         let (low, high) = scope.trace.notes(slot).fold((127, 0), |(a, b), n| (a.min(n.key), b.max(n.key)));
         let middle = f32::midpoint(f32::from(low), f32::from(high));
         let range = (f32::from(high) - f32::from(low)).max(7.0);

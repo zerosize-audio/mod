@@ -48,7 +48,8 @@ impl History {
         if pressed || turned || down {
             self.until = time + SETTLE;
         }
-        if down {
+        // What is typed into a field is one change too, until the field is left.
+        if down || ui.ctx().text_edit_focused() {
             return;
         }
         let now = cx.params.patch();
@@ -84,7 +85,7 @@ pub fn step(cx: &Cx, st: &mut State, forward: bool) {
 
 /// Ctrl or Command with Z, and with Shift too for the way forward.
 pub fn keys(ui: &Ui, cx: &Cx, st: &mut State) {
-    if st.rename.is_some() {
+    if st.rename.is_some() || ui.ctx().text_edit_focused() {
         return;
     }
     let (back, forward) = ui.input_mut(|i| {

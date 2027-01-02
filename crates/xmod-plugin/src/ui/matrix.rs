@@ -3,13 +3,15 @@
 use egui::{Rect, Sense, Stroke, Ui, pos2, vec2};
 use zerosize_ui::{Button, Slider, Type};
 use zerosize_xmod::Shape;
-use zerosize_xmod_modules::{ALL, INS, Idle, MACROS, OUTPUTS, Program, Route, RouteFrom, RouteTo, SLOTS};
+use zerosize_xmod_modules::{ALL, INS, Idle, MACROS, MIDI_INS, OUTPUTS, Program, Route, RouteFrom, RouteTo, SLOTS};
 
 use super::{Cx, L, R, State, connect, draw, names};
 
-/// What comes after the slots: as sources the macros and the inputs, as destinations the macros and [`ALL`].
+/// What comes after the slots: as sources the macros, the inputs and the controllers, as destinations the macros and
+/// [`ALL`].
 const MACRO: usize = SLOTS;
 const LAST: usize = SLOTS + 1;
+const MIDI: usize = SLOTS + 2;
 
 /// A cell.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -25,6 +27,7 @@ impl Spot {
             RouteFrom::Slot(slot, _) => slot.into(),
             RouteFrom::Macro(_) => MACRO,
             RouteFrom::In(_) => LAST,
+            RouteFrom::Midi(_) => MIDI,
         };
         let column = match to {
             RouteTo::Slot(slot, _) => usize::from(*slot),
@@ -36,10 +39,11 @@ impl Spot {
 }
 
 /// What a route can start at in a row.
-fn froms(row: usize) -> Vec<RouteFrom> {
+fn froms(cx: &Cx, row: usize) -> Vec<RouteFrom> {
     match row {
         MACRO => (0..MACROS).map(|i| RouteFrom::Macro(i as u8)).collect(),
         LAST => (0..INS).map(|i| RouteFrom::In(i as u8)).collect(),
+        MIDI => (0..MIDI_INS).filter(|i| cx.patch.midi[*i].is_some()).map(|i| RouteFrom::Midi(i as u8)).collect(),
         slot => (0..OUTPUTS).map(|i| RouteFrom::Slot(slot as u8, i as u8)).collect(),
     }
 }
@@ -51,7 +55,7 @@ fn tos(cx: &Cx, column: usize) -> Vec<RouteTo> {
         LAST => ALL.single.iter().map(|param| RouteTo::All(param.id.to_owned())).collect(),
         slot => cx.slot(slot).map_or_else(Vec::new, |module| {
             let table = module.kind.table();
-            let inputs = module.kind.inputs().iter().map(|i| names::input(module.kind, *i).1.to_owned());
+            let inputs = module.kind.inputs().iter().map(|i| i.id().to_owned());
             let ids = table.single.iter().map(|param| param.id.to_owned()).chain(inputs);
             ids.map(|id| RouteTo::Slot(slot as u8, id)).collect()
         }),
@@ -62,6 +66,7 @@ fn title(cx: &Cx, line: usize, is_row: bool) -> (String, String) {
     match line {
         MACRO => ("M".to_owned(), "MACROS".to_owned()),
         LAST if is_row => ("X".to_owned(), "FROM XMOD".to_owned()),
+        MIDI => ("K".to_owned(), "MIDI".to_owned()),
         LAST => ("ALL".to_owned(), "GLOBAL".to_owned()),
         slot => {
             let name = cx.slot(slot).map_or("", |m| if is_row { m.name.as_str() } else { m.kind.name() });
@@ -73,17 +78,20 @@ fn title(cx: &Cx, line: usize, is_row: bool) -> (String, String) {
 pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State) {
     let skin = cx.skin;
     let lines: Vec<usize> = (0..=LAST).filter(|i| *i >= SLOTS || cx.slot(*i).is_some()).collect();
-    if !lines.contains(&st.cell.row) || !lines.contains(&st.cell.column) {
+    let rows: Vec<usize> = lines.iter().copied().chain([MIDI]).collect();
+    if !rows.contains(&st.cell.row) || !lines.contains(&st.cell.column) {
         st.cell = Spot { row: lines[0], column: lines[0] };
     }
     let (left, top) = (230.0, 128.0);
-    let height = (396.0 / lines.len() as f32).min(30.0);
+    let height = (396.0 / rows.len() as f32).min(30.0);
     let width = (R - left) / lines.len() as f32;
     draw::left(ui, pos2(L, 86.0), "SOURCES ↓", Type::SUBLABEL, skin.ink_2());
     draw::left(ui, pos2(left, 86.0), "DESTINATIONS →", Type::SUBLABEL, skin.ink_2());
-    let bottom = top + height * lines.len() as f32;
-    for i in 0..=lines.len() {
+    let bottom = top + height * rows.len() as f32;
+    for i in 0..=rows.len() {
         draw::rule(ui, [L, R], top + height * i as f32, skin.line());
+    }
+    for i in 0..=lines.len() {
         let x = left + width * i as f32;
         ui.painter().vline(x, top..=bottom, Stroke::new(1.0_f32, skin.line()));
     }
@@ -93,13 +101,15 @@ pub fn show(ui: &mut Ui, cx: &Cx, st: &mut State) {
         draw::middle(ui, pos2(x, 104.0), &number, Type::SUBLABEL, skin.ink);
         let style = Type::SUBLABEL.sized(9.0);
         draw::middle(ui, pos2(x, 119.0), &draw::clip(ui, &name, style, width - 2.0), style, skin.ink_2());
+    }
+    for (i, line) in rows.iter().enumerate() {
         let (number, name) = title(cx, *line, true);
         let y = top + height * (i as f32 + 0.5);
         draw::left(ui, pos2(L, y), &number, Type::SUBLABEL, skin.ink_2());
         let name = draw::clip(ui, &name, Type::SUBLABEL, left - L - 40.0);
         draw::left(ui, pos2(L + 30.0, y), &name, Type::SUBLABEL, skin.ink);
     }
-    for (i, row) in lines.iter().enumerate() {
+    for (i, row) in rows.iter().enumerate() {
         for (j, column) in lines.iter().enumerate() {
             let at = draw::rect(left + width * j as f32, top + height * i as f32, width, height);
             cell(ui, cx, st, Spot { row: *row, column: *column }, at);
@@ -149,7 +159,8 @@ fn add(ui: &Ui, cx: &Cx, st: &mut State) {
     let Spot { row, column } = st.cell;
     let is_free = |from: RouteFrom, to: &RouteTo| !cx.patch.routes.iter().any(|r| r.from == from && r.to == *to);
     let all = tos(cx, column);
-    let free = froms(row).into_iter().find_map(|from| Some((from, all.iter().find(|to| is_free(from, to))?.clone())));
+    let free =
+        froms(cx, row).into_iter().find_map(|from| Some((from, all.iter().find(|to| is_free(from, to))?.clone())));
     if let Some((from, to)) = free {
         connect(ui, cx, st, from, to);
     }
@@ -241,7 +252,7 @@ fn row(ui: &mut Ui, cx: &Cx, st: &mut State, index: usize, x: &[f32; 9], y: f32)
         other => names::source(&cx.patch, other),
     };
     if draw::field(ui, at, &name(route.from), ("from", index)) {
-        let all = froms(st.cell.row);
+        let all = froms(cx, st.cell.row);
         let (items, current) = (all.iter().map(|f| name(*f)).collect(), all.iter().position(|f| *f == route.from));
         st.open(at, items, current, change(Box::new(move |route, i| route.from = all[i])));
     }

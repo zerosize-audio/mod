@@ -128,6 +128,11 @@ pub fn name(ui: &mut Ui, cx: &Cx, st: &mut State, at: Rect, what: Named, text: &
                             slot.name = typed;
                         }
                     }
+                    Named::Knob(i, knob) => {
+                        if let Some(slot) = &mut patch.slots[i] {
+                            slot.knob_names[knob] = typed.to_uppercase();
+                        }
+                    }
                 });
             }
         } else if !response.has_focus() {
@@ -145,6 +150,18 @@ pub fn name(ui: &mut Ui, cx: &Cx, st: &mut State, at: Rect, what: Named, text: &
 
 /// A stepper for a setting that moves in steps. Returns the new value, from 0 to 1.
 pub fn stepper(ui: &mut Ui, caption: &str, span: Span, value: f32, id: impl egui::AsIdSalt) -> Option<f32> {
+    stepper_with(ui, caption, span, value, id, true)
+}
+
+/// The same. `lists` is whether it can open a list of everything that there is, which needs more room.
+pub fn stepper_with(
+    ui: &mut Ui,
+    caption: &str,
+    span: Span,
+    value: f32,
+    id: impl egui::AsIdSalt,
+    lists: bool,
+) -> Option<f32> {
     let last = span.steps()?.max(2) - 1;
     let before = (value * last as f32).round() as i32;
     let mut i = before;
@@ -153,7 +170,10 @@ pub fn stepper(ui: &mut Ui, caption: &str, span: Span, value: f32, id: impl egui
     let mut stepper =
         Stepper::new(&mut i, 0..=last as i32).caption(caption).format(&text).parse(&read).id_salt(id).fit_value(true);
     if last <= 24 {
-        stepper = stepper.list(12).wrap(matches!(span, Span::Choice(_)));
+        stepper = stepper.wrap(matches!(span, Span::Choice(_)));
+        if lists {
+            stepper = stepper.list(12);
+        }
     }
     ui.add(stepper);
     (i != before).then(|| i as f32 / last as f32)
@@ -240,7 +260,7 @@ pub fn knob(ui: &mut Ui, cx: &Cx, st: &mut State, top: Pos2, param: &FloatParam,
         p.circle_filled(on_ring(center, radius, heard.clamp(0.0, 1.0)), 3.0, accent);
     }
     let low = at.bottom() + 20.0;
-    middle(ui, pos2(top.x, low), label, Type::CAPTION, cx.skin.ink_2());
+    middle(ui, pos2(top.x, low), &clip(ui, label, Type::CAPTION, 142.0), Type::CAPTION, cx.skin.ink_2());
     st.targets.push((at.expand(14.0), target));
     at
 }

@@ -9,7 +9,7 @@ use headless::{BLOCK, Rig};
 use nice_assert_no_alloc::assert_no_alloc;
 use xmod::player::Song;
 use zerosize_xmod::{Note, Studio};
-use zerosize_xmod_modules::{Kind, Patch, Slot};
+use zerosize_xmod_modules::{Controller, Kind, Patch, Slot};
 
 /// The framework installs the watching allocator, which ends the process. Make sure it does,
 /// in a process of its own.
@@ -40,11 +40,14 @@ fn playing_never_allocates() {
         }
         patch
     };
+    let side: [f32; BLOCK] = std::array::from_fn(headless::drums);
+    let mut sent = 0;
     for i in 0..400 {
         // Sometimes faster than they are fetched.
         for _ in 0..i % 4 {
             params.edit(&rig.gui.param_setter(), |patch| {
                 *patch = match i % 3 {
+                    0 if i % 2 == 0 => demo::more(),
                     0 => demo::patch(),
                     1 => full(i),
                     _ => Patch::default(),
@@ -62,8 +65,17 @@ fn playing_never_allocates() {
                 rig.player.note(Note::On { frame: key, key: 60 + key as u8, channel: 0, velocity: 0.5 });
                 rig.player.note(Note::Off { frame: key + 200, key: 60 + key as u8, channel: 0 });
             }
-            assert!(rig.player.process(song, [&mut left, &mut right]));
+            for (at, controller) in
+                [Controller::Bend, Controller::Pressure, Controller::Cc(1), Controller::Cc(74)].into_iter().enumerate()
+            {
+                rig.player.control(50 * at as u32, controller, (i % 10) as f32 / 10.0);
+            }
+            // Not every host connects the sidechain.
+            let side = (i % 5 > 0).then_some([&side[..], &side[..]]);
+            assert!(rig.player.process(song, side, [&mut left, &mut right]));
+            sent += rig.player.host_notes().count();
         });
         assert!(left.iter().chain(&right).all(|x| x.is_finite()));
     }
+    assert!(sent > 0, "notes went to the host");
 }
