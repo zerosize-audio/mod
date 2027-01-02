@@ -708,3 +708,37 @@ fn a_patch_is_the_same_after_saving() {
     assert_eq!(slot.values[slot.kind.table().find("s2").unwrap()], 1.0);
     record(&loaded, BEAT);
 }
+
+#[test]
+fn a_trace_shows_what_will_be_played() {
+    use crate::{Stretch, Trace};
+    let lfo = Slot::new(Kind::Lfo).with("k1", crate::time::division("1/2"));
+    let patch = patch([lfo, Slot::new(Kind::Steps).with("k5", 0.6).with("n3", 7.0), Slot::new(Kind::Hold)]);
+    let tape = record(&patch, 8 * BEAT);
+    let trace = Trace::new(&patch, Stretch { from: 4.0, beats: 4.0, tempo: 120.0, bar: 4.0 }, 1000);
+    for (i, x) in trace.output(0, 1).iter().enumerate() {
+        let real = tape.slots[0][((4.0 + i as f64 * 0.004) * BEAT as f64) as usize][1];
+        assert!((x - real).abs() < 0.03, "{x} is {real} at {i}");
+    }
+    let starts = tape.notes.iter().filter(|n| n.0 >= 4 * BEAT && n.3.is_some());
+    let real: Vec<_> = starts.map(|n| (n.2, (n.0 as f32 / BEAT as f32 - 4.0) / 4.0)).collect();
+    let drawn: Vec<_> = trace.notes(1).collect();
+    assert_eq!(drawn.len(), real.len());
+    for (drawn, (key, at)) in drawn.iter().zip(real) {
+        assert_eq!(drawn.key, key);
+        assert!((drawn.at[0] - at).abs() < 0.002 && drawn.at[1] > drawn.at[0]);
+    }
+    assert_eq!(trace.output(3, 0), [0.0; 1000]);
+}
+
+#[test]
+fn a_rack_knows_its_step() {
+    let mut rack = Rack::new(RATE, &patch([Slot::new(Kind::Steps).with("k1", 5.0), Slot::new(Kind::Lfo)]));
+    for frame in [0, 7 * SIXTEENTH + 200, 8 * SIXTEENTH, 100 * SIXTEENTH + 5] {
+        rack.locate(Some(Place { frame, beats: frame as f64 / BEAT as f64 }), 120.0, 4.0);
+        // Four bars are a phrase, where the pattern starts anew.
+        rack.render(16, &mut Tape::at(frame));
+        let n = frame / SIXTEENTH % 64;
+        assert_eq!((rack.step(0), rack.step(1)), (Some((n % 5) as usize), None));
+    }
+}

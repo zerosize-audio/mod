@@ -97,23 +97,31 @@ pub(crate) struct Steps {
     sounding: Option<(u8, u8)>,
     /// Semitones that the last key at the input adds.
     lift: i32,
+    /// Which of the 64 steps the pattern is at, for the page.
+    at: Option<u8>,
 }
 
 impl Steps {
+    pub fn at(&self) -> Option<usize> {
+        self.at.map(usize::from)
+    }
+
     pub fn run(&mut self, ctx: &Ctx<'_>, out: &mut Out) {
         let pattern = Pattern { ctx, grid: grid(ctx), lift: self.lift };
         if ctx.fresh {
             (self.note, self.sounding) = (pattern.look_back(), None);
+            self.at = Stepper::before(ctx, &pattern.grid).map(|step| pattern.index(step.n) as u8);
         }
         if let Some(event) = ctx.notes.iter().rfind(|e| e.on) {
             self.lift = i32::from(event.key) - 60;
         }
         let pattern = Pattern { lift: self.lift, ..pattern };
         let mut from = 0;
-        let Self { stepper, note, sounding, .. } = self;
+        let Self { stepper, note, sounding, at, .. } = self;
         stepper.run(ctx, &pattern.grid, |start| {
             write(ctx, out, note.as_ref(), sounding, from..start.at);
             from = start.at;
+            *at = Some(pattern.index(start.n) as u8);
             if let Some(played) = pattern.play(&start) {
                 *note = Some(played);
             }

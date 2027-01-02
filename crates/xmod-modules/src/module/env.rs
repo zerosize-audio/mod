@@ -257,8 +257,9 @@ fn changes(ctx: &Ctx<'_>, i: usize) -> bool {
     changes(Input::Clock) || changes(Input::Reset) || ctx.notes.iter().any(|e| usize::from(e.at) == i)
 }
 
-/// Bends the line from 0 to 1. Below 0 it starts fast, above it starts slowly.
-fn bend(x: f64, curve: f64) -> f64 {
+/// Bends the line from 0 to 1, as CURVE does. Below 0 it starts fast, above it starts slowly.
+#[must_use]
+pub fn bend(x: f64, curve: f64) -> f64 {
     let c = -6.0 * curve;
     if x >= 1.0 {
         1.0

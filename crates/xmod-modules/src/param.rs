@@ -90,12 +90,39 @@ impl Span {
             Self::Hertz(..) if y >= 10.0 => format!("{y:.1} HZ"),
             Self::Hertz(..) => format!("{y:.2} HZ"),
             Self::Seconds(_) if y >= 1.0 => format!("{y:.2} S"),
-            Self::Seconds(_) if y > 0.0 && y < 0.01 => format!("{:.1} MS", y * 1000.0),
+            Self::Seconds(_) if (5e-5..0.00995).contains(&y) => format!("{:.1} MS", y * 1000.0),
             Self::Seconds(_) => format!("{:.0} MS", y * 1000.0),
             Self::Whole(..) => format!("{y:.0}"),
             Self::Division => DIVISIONS[y as usize].name.to_owned(),
             Self::Choice(words) => words[y as usize].to_owned(),
         }
+    }
+
+    /// The value from 0 to 1 that a typed text stands for, as [`text`](Self::text) writes it or without its unit. `None`
+    /// if it means nothing.
+    #[must_use]
+    pub fn read(self, text: &str) -> Option<f32> {
+        let text = text.trim().to_uppercase();
+        let named = |mut names: Box<dyn Iterator<Item = &'static str>>| names.position(|name| name == text);
+        let index = match self {
+            Self::Division => Some(named(Box::new(DIVISIONS.iter().map(|d| d.name)))?),
+            Self::Choice(words) => Some(named(Box::new(words.iter().copied()))?),
+            _ => None,
+        };
+        if let Some(index) = index {
+            return Some(self.from(index as f32));
+        }
+        let digits = text.trim_end_matches(|c: char| !c.is_ascii_digit() && c != '.');
+        let (number, unit) = (digits.parse::<f32>().ok().filter(|y| y.is_finite())?, text[digits.len()..].trim());
+        let y = match (self, unit) {
+            (Self::Percent(_) | Self::Bipolar, "" | "%") => number / 100.0,
+            (Self::Turns(_), "" | "°") => number / 360.0,
+            (Self::Hertz(..), "" | "HZ") | (Self::Seconds(_), "S") | (Self::Whole(..), "") => number,
+            (Self::Hertz(..), "KHZ") => number * 1000.0,
+            (Self::Seconds(_), "" | "MS") => number / 1000.0,
+            _ => return None,
+        };
+        Some(self.snap(self.from(y)))
     }
 }
 
@@ -217,5 +244,31 @@ mod tests {
             }
         }
         assert_eq!(Span::Bipolar.text(0.499), "0", "not -0");
+    }
+
+    #[test]
+    fn what_a_span_writes_it_can_read() {
+        let spans = [
+            Span::Percent(200.0),
+            Span::Bipolar,
+            Span::Turns(0.5),
+            Span::Hertz(0.01, 5000.0),
+            Span::Seconds(10.0),
+            Span::Division,
+            Span::Whole(-21, 21),
+            Span::Choice(&["A", "THERE AND BACK", "C"]),
+        ];
+        for span in spans {
+            for i in 0..=100 {
+                let text = span.text(i as f32 / 100.0);
+                let read = span.read(&text).unwrap_or_else(|| panic!("{span:?} reads {text}"));
+                assert_eq!(span.text(read), text, "{span:?}");
+            }
+            for wrong in ["", "X", "-", "1 LB", "NAN", "INF"] {
+                assert_eq!(span.read(wrong), None, "{span:?} reads {wrong}");
+            }
+        }
+        assert_eq!(Span::Seconds(20.0).read("1.5 s").map(|x| Span::Seconds(20.0).text(x)), Some("1.50 S".into()));
+        assert_eq!(Span::Percent(100.0).read("250"), Some(1.0), "the nearest that there is");
     }
 }

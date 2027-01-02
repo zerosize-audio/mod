@@ -17,6 +17,14 @@ const fn beats(name: &'static str, amount: f64) -> Division {
     Division { name, amount, bars: false }
 }
 
+impl Division {
+    /// Its length in quarter notes, for bars of this length.
+    #[must_use]
+    pub fn beats(&self, bar: f64) -> f64 {
+        if self.bars { self.amount * bar } else { self.amount }
+    }
+}
+
 /// From slow to fast. Patches store the names, so one can be added anywhere.
 pub const DIVISIONS: [Division; 21] = [
     bars("16 BARS", 16.0),
@@ -43,6 +51,10 @@ pub const DIVISIONS: [Division; 21] = [
 ];
 
 /// The index of a division by its name.
+///
+/// # Panics
+///
+/// If there is no such division.
 #[must_use]
 pub const fn division(name: &str) -> f32 {
     let mut i = 0;

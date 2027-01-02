@@ -17,15 +17,17 @@ mod program;
 mod rack;
 mod scale;
 mod time;
+mod trace;
 
 #[cfg(test)]
 mod tests;
 
-pub use module::{Input, Kind, OUTPUTS, TICK};
+pub use module::{Input, Kind, OUTPUTS, TICK, bend};
 pub use param::{Param, Span, Table};
 pub use patch::{ALL, INS, KNOBS, MACROS, NotesFrom, Patch, ROUTES, Route, RouteFrom, RouteTo, SLOTS, Slot, Unknown};
 pub use ports::{Dest, Source};
 pub use program::{Idle, Program};
 pub use rack::{Place, Rack};
 pub use scale::{KEYS, SCALES, Scale};
-pub use time::{DIVISIONS, Division};
+pub use time::{DIVISIONS, Division, division};
+pub use trace::{Stretch, Trace, TraceNote};

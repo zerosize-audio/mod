@@ -223,6 +223,18 @@ impl Rack {
         self.program.values.get(slot).filter(|_| slot < SLOTS)?.heard.get(index).copied()
     }
 
+    /// Where the song is, or what runs while it stands, in quarter notes.
+    #[must_use]
+    pub fn beat(&self) -> f64 {
+        self.song.beat(self.frame)
+    }
+
+    /// Which step of its pattern a slot is at, counted from 0. `None` if it has none, or has not started.
+    #[must_use]
+    pub fn step(&self, slot: usize) -> Option<usize> {
+        self.states.get(slot)?.step()
+    }
+
     /// The outputs of a slot at the end of the last tick.
     #[must_use]
     pub fn outputs(&self, slot: usize) -> Option<[f32; OUTPUTS]> {

@@ -5,6 +5,7 @@ mod hold;
 mod lfo;
 mod steps;
 
+pub use env::bend;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -370,6 +371,14 @@ impl State {
             Self::Env(m) => m.run(ctx, out),
             Self::Hold(m) => m.run(ctx, out),
             Self::Steps(m) => m.run(ctx, out),
+        }
+    }
+
+    /// Where a pattern is, for the page.
+    pub fn step(&self) -> Option<usize> {
+        match self {
+            Self::Steps(m) => m.at(),
+            _ => None,
         }
     }
 
