@@ -127,7 +127,8 @@ fn follow_shows_its_bands_and_lets_them_be_heard() {
         rack.sidechain([&side, &side]);
         rack.render(4800, &mut Tape::at(0));
     }
-    let (level, bands) = rack.sound(0).unwrap();
+    let crate::Sound { level, bands, onsets } = rack.sound(0).unwrap();
+    assert_eq!(onsets, 1);
     assert!(level.abs() < 0.5, "{level} dB");
     let loudest = (0..crate::BANDS).max_by(|a, b| bands[*a].total_cmp(&bands[*b])).unwrap();
     assert!((800.0..1250.0).contains(&crate::band_hertz(loudest)), "{} Hz", crate::band_hertz(loudest));

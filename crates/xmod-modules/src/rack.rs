@@ -6,7 +6,7 @@ use zerosize_xmod::Note;
 
 use crate::{
     midi::{Controller, Midi, Sender},
-    module::{BANDS, Ctx, Event, Events, Held, Input, Kind, Lane, Memory, OUTPUTS, Out, Reach, Shared, State, TICK},
+    module::{Ctx, Event, Events, Held, Input, Kind, Lane, Memory, OUTPUTS, Out, Reach, Shared, Sound, State, TICK},
     patch::{ALL, INS, KNOBS, MACROS, NotesFrom, Patch, SLOTS},
     program::{ALL_NODE, IN_NODES, MACRO_NODES, MIDI_NODES, NODES, Program, Setting, Tap, Target, Wire},
     scale::Scale,
@@ -349,9 +349,9 @@ impl Rack {
         self.program.shared(&self.ears).scale
     }
 
-    /// What FOLLOW hears in this slot: how loud it is in decibels, and how strong each of its bands is, from 0 to 1.
+    /// What FOLLOW hears in this slot.
     #[must_use]
-    pub fn sound(&self, slot: usize) -> Option<(f32, [f32; BANDS])> {
+    pub fn sound(&self, slot: usize) -> Option<Sound> {
         self.states.get(slot)?.sound(&self.program.values[slot].heard)
     }
 

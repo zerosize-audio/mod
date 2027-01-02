@@ -37,7 +37,7 @@ pub use chaos::{BODIES, orbits};
 pub use chords::{Chord, QUALITIES, chord_of};
 pub use curve::{POINTS, curve};
 pub use env::bend;
-pub use follow::{BANDS, band_hertz};
+pub use follow::{BANDS, Sound, band_hertz};
 pub(crate) use formula::Formulas;
 pub use formula::{FORMULA_WORDS, Formula, Mistake};
 pub use melody::{LENGTHS, Phrase, phrases};
@@ -748,7 +748,7 @@ impl State {
     }
 
     /// What FOLLOW hears, for the page.
-    pub fn sound(&self, values: &[f32]) -> Option<(f32, [f32; BANDS])> {
+    pub fn sound(&self, values: &[f32]) -> Option<Sound> {
         if let Self::Follow(m) = self { Some(m.sound(values)) } else { None }
     }
 

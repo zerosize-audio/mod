@@ -42,6 +42,17 @@ pub fn band_hertz(band: usize) -> f32 {
     HEARD.at((band as f32 + 0.5) / BANDS as f32)
 }
 
+/// What a FOLLOW hears, for the page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Sound {
+    /// The level in decibels.
+    pub level: f32,
+    /// How strong each band is, from 0 to 1.
+    pub bands: [f32; BANDS],
+    /// How often the level has risen above THRESHOLD. Starts at 0 again after the last number.
+    pub onsets: u32,
+}
+
 /// A filter of two poles that lets through what is below, at and above its frequency.
 #[derive(Clone, Copy, Default, Debug)]
 struct Filter([f32; 2]);
@@ -72,8 +83,9 @@ pub(crate) struct Follow {
     /// The level, squared if DETECT is RMS.
     level: f32,
     gate: bool,
-    /// Frames since the gate has opened.
+    /// Frames since the gate has opened, and how often it has.
     since: i64,
+    onsets: u32,
     /// How strong the sound is, and how strong its changes.
     energy: [f32; 2],
     before: f32,
@@ -91,6 +103,7 @@ impl Default for Follow {
             level: 0.0,
             gate: false,
             since: i64::MAX / 2,
+            onsets: 0,
             energy: [0.0; 2],
             before: 0.0,
             bright: 0.0,
@@ -107,11 +120,11 @@ fn part(frames: f32) -> f32 {
 }
 
 impl Follow {
-    /// What it hears, for the page: the level in decibels, and how strong each band is, from 0 to 1.
-    pub fn sound(&self, values: &[f32]) -> (f32, [f32; BANDS]) {
+    pub fn sound(&self, values: &[f32]) -> Sound {
         let squared = TABLE.at(values, DETECT) > 0.5;
         let level = if squared { self.level.sqrt() } else { self.level };
-        (decibels(level), self.strong.map(|e| (decibels(2.0 * e.sqrt()) / 60.0 + 1.0).clamp(0.0, 1.0)))
+        let bands = self.strong.map(|e| (decibels(2.0 * e.sqrt()) / 60.0 + 1.0).clamp(0.0, 1.0));
+        Sound { level: decibels(level), bands, onsets: self.onsets }
     }
 
     pub fn run(&mut self, ctx: &Ctx<'_>, out: &mut Out) {
@@ -146,7 +159,9 @@ impl Follow {
         let [threshold, now] = [ctx.at(THRESHOLD), level];
         // It closes a little lower, or it would flutter.
         let gate = now > threshold - if self.gate { 3.0 } else { 0.0 };
-        self.since = if gate && !self.gate { 0 } else { self.since + TICK as i64 };
+        let opens = gate && !self.gate;
+        self.since = if opens { 0 } else { self.since + TICK as i64 };
+        self.onsets = self.onsets.wrapping_add(opens.into());
         self.gate = gate;
         if self.energy[0] > 1e-9 {
             // The frequency of a sine with changes as strong as these.

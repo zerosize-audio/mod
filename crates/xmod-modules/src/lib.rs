@@ -26,7 +26,7 @@ mod tests;
 pub use midi::{Controller, MIDI_INS, MIDI_OUTS, NoteOut};
 pub use module::{
     BANDS, BODIES, Chord, FORMULA_WORDS, Formula, Input, Kind, LENGTHS, Mistake, OUTPUTS, POINTS, Phrase, QUALITIES,
-    TICK, band_hertz, bend, chord_of, curve, orbits, phrases, rows, tape,
+    Sound, TICK, band_hertz, bend, chord_of, curve, orbits, phrases, rows, tape,
 };
 pub use param::{Param, Span, Table, key_name};
 pub use patch::{ALL, INS, KNOBS, MACROS, NotesFrom, Patch, ROUTES, Route, RouteFrom, RouteTo, SLOTS, Slot, Unknown};
