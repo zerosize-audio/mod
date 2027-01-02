@@ -36,7 +36,7 @@ invented patch.*
 
 ### MODULE
 
-![MODULE with a step sequencer](plugin-module.png)
+![MODULE with a step sequencer](plugin-editor-steps.png)
 
 **Every module has the same shape,** so learning one is learning all:
 
@@ -98,6 +98,33 @@ These are the twelve types of the first version. Each row lists the eight knobs,
   is new each time. Its best bars can be **captured into STEPS** and edited there.
 - **FOLLOW** listens to the plugin's sidechain, or to the audio of any synth through XMOD.
 - **LFO** reaches audio rate. Each slot also offers its output A to other plugins as audio, for FM and AM.
+
+### The editors
+
+The frame is the same for all: slots, name, choices, inputs, outputs, eight knobs, RANDOM. Only the display and a few buttons differ. Three rules
+hold in each of them:
+
+- **The accent colour is now:** the position, the value that is being sent, the notes that are held.
+- **What is drawn can be dragged.** A dragged handle turns the knob that belongs to it, so there is one value, not two.
+- **What comes next is shown** in grey wherever the seed decides it.
+
+| Module | The display | Only here |
+|---|---|---|
+| [LFO](plugin-editor-lfo.png) | All four outputs over two cycles. A handle for skew and depth | SHAPE slides through five shapes |
+| [ENV](plugin-editor-env.png) | Stages with handles, rings that bend them, and the same envelope for soft notes | TRIGGER, LOOP |
+| [CURVE](plugin-editor-curve.png) | Points on a grid of beats, rings that bend, the mirrored output | POINTS, DRAW, STEPS, LINE |
+| [FOLLOW](plugin-editor-follow.png) | Input and level, the threshold, gates and onsets, and the band that is listened to | LEARN LEVEL, LISTEN |
+| [S+H](plugin-editor-sh.png) | A lane for each output, marks where chance kept the old value, and how likely each value is | TO STEPS |
+| [DRIFT](plugin-editor-drift.png) | Four paths over the phrase; A against B and C against D as fields | TO CURVE |
+| [STEPS](plugin-editor-steps.png) | Notes of the scale, velocity, chance and ratchet for each step | RECORD, four pages of 16 |
+| [EUCLID](plugin-editor-euclid.png) | Four rings, and the same as lanes | Each ring has its own length, note and velocity |
+| [ARP](plugin-editor-arp.png) | The pattern over a bar, what SKIP leaves out, the chord that is held | Six orders, HOLD CHORD |
+| [MELODY](plugin-editor-melody.png) | Four phrases and their form; frames mark the notes that EVOLVE has changed | Which notes and lengths it prefers. KEEP, TO STEPS |
+| [KEYS](plugin-editor-keys.png) | The last beats above the keys they were played on, the range, the velocity curve, the controllers | LEARN RANGE |
+| [MATH](plugin-editor-math.png) | Four sources on the left, four results on the right | The sources are chosen here |
+
+What an editor has beyond the knobs (steps, points, ring lengths, preferences) is saved in the patch and is a destination of the matrix, like
+everything else.
 
 **Later:** TURING (shift register), CHAOS, CELLS (cellular automaton), MARKOV (learns from what you play), CHORDS, ECHO (delays values and
 notes), DIVIDE (clock divider), FORMULA (array has an interpreter for these).
@@ -185,6 +212,14 @@ Nothing has been released with the SDK yet, so this is the cheapest moment to ad
 
 What fits as it is: a control lane has a value every 32 frames (0.7 ms at 48 kHz), and triggers are held for at least 5 ms, so none is
 lost. 64 lanes is how many different outputs others can listen to at once, of the 80 that there are.
+
+**Nothing that exists may change.** This comes before every addition:
+
+- Additions only. No existing function, port id, word in a card or rule of timing changes, and `LAYOUT` stays 1.
+- The tests that exist stay as they are and pass, those for frozen formats and old builds included.
+- New fields are left out of a card or a saved project while they are not used, so that both stay the same byte for byte.
+- A synth without routes, and one with the routes of today, renders the same samples before and after. This is compared.
+- Old and new builds run side by side, and a current synth builds and passes its tests against the change, before anything is merged.
 
 ## 7. Randomness, in three places
 
