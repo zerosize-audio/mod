@@ -84,7 +84,9 @@ impl Host for Trace {
         Outside::default()
     }
 
-    fn slot(&mut self, slot: usize, _: bool, first: usize, lanes: [&[f32]; OUTPUTS]) {
+    fn sound(&mut self, _: usize, _: usize, _: &mut [f32]) {}
+
+    fn slot(&mut self, slot: usize, _: Option<&[f32]>, first: usize, lanes: [&[f32]; OUTPUTS]) {
         for (output, lane) in lanes.iter().enumerate() {
             let points = (first..).zip(*lane).filter(|(frame, _)| frame % FINE == 0);
             points.for_each(|(frame, y)| self.lanes[slot * OUTPUTS + output][frame / FINE] = *y);

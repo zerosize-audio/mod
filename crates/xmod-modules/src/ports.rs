@@ -21,7 +21,7 @@ macro_rules! for_slots {
 }
 
 for_slots!(SOURCE_IDS: "a", "b", "c", "d", "audio", "notes");
-for_slots!(DEST_IDS: "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "clock", "reset");
+for_slots!(DEST_IDS: "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "clock", "reset", "audio_in");
 const IN_IDS: [&str; INS] = ["in1", "in2", "in3", "in4"];
 
 const GROUPS: [&str; SLOTS] = [
@@ -30,22 +30,23 @@ const GROUPS: [&str; SLOTS] = [
 ];
 const SOURCE_NAMES: [&str; SOURCES] = ["A", "B", "C", "D", "AUDIO", "NOTES"];
 const DEST_NAMES: [&str; DESTS] =
-    ["KNOB 1", "KNOB 2", "KNOB 3", "KNOB 4", "KNOB 5", "KNOB 6", "KNOB 7", "KNOB 8", "CLOCK", "RESET"];
+    ["KNOB 1", "KNOB 2", "KNOB 3", "KNOB 4", "KNOB 5", "KNOB 6", "KNOB 7", "KNOB 8", "CLOCK", "RESET", "AUDIO IN"];
 const IN_NAMES: [&str; INS] = ["IN 1", "IN 2", "IN 3", "IN 4"];
 
 /// Of each slot.
 const SOURCES: usize = OUTPUTS + 2;
 const AUDIO: usize = OUTPUTS;
 const NOTES: usize = OUTPUTS + 1;
-const DESTS: usize = KNOBS + 2;
+const DESTS: usize = KNOBS + 3;
 const CLOCK: usize = KNOBS;
 const RESET: usize = KNOBS + 1;
+const AUDIO_IN: usize = KNOBS + 2;
 
 /// What the rack sends: for every slot its outputs A to D, the first of them as audio, and its notes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Source(u8);
 
-/// What others can move: for every slot its knobs, clock and reset, and the four inputs of the matrix.
+/// What others can move: for every slot its knobs, clock, reset and a sound to follow, and the four inputs of the matrix.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Dest(u8);
 
@@ -104,8 +105,8 @@ impl Dest {
         Self((SLOTS * DESTS + number) as u8)
     }
 
-    /// The slot that it belongs to, and what it moves: knob 0 to 7, then 8 for the clock and 9 for the reset. `None` for
-    /// the inputs of the matrix.
+    /// The slot that it belongs to, and what it moves: knob 0 to 7, then 8 for the clock, 9 for the reset and 10 for the
+    /// sound. `None` for the inputs of the matrix.
     #[must_use]
     pub const fn slot(self) -> Option<(usize, usize)> {
         let (slot, input) = (self.0 as usize / DESTS, self.0 as usize % DESTS);
@@ -146,7 +147,7 @@ impl Modulate for Rack {
             id: PortId(id),
             group,
             name,
-            rate: Rate::Control,
+            rate: if dest.slot().is_some_and(|(_, input)| input == AUDIO_IN) { Rate::Audio } else { Rate::Control },
             scope: Scope::Global,
             unit: Unit::Normalized,
             max_depth: 1.0,
@@ -180,16 +181,22 @@ impl Host for Block<'_, '_> {
         }
     }
 
-    fn slot(&mut self, slot: usize, monitor: bool, first: usize, lanes: [&[f32]; OUTPUTS]) {
+    fn sound(&mut self, slot: usize, first: usize, into: &mut [f32]) {
+        if let Some(sound) = self.block.audio(Dest::of(slot, AUDIO_IN), None) {
+            into.copy_from_slice(&sound[first..first + into.len()]);
+        }
+    }
+
+    fn slot(&mut self, slot: usize, monitor: Option<&[f32]>, first: usize, lanes: [&[f32]; OUTPUTS]) {
         for (output, lane) in lanes.iter().enumerate() {
             self.block.tap(Source::of(slot, output), None, first, lane);
         }
         self.block.tap(Source::of(slot, AUDIO), None, first, lanes[0]);
-        if monitor {
+        if let Some(heard) = monitor {
             /// Low enough for a few of them together.
             const LEVEL: f32 = 0.25;
             for out in &mut self.out {
-                out[first..].iter_mut().zip(lanes[0]).for_each(|(y, x)| *y += LEVEL * x);
+                out[first..].iter_mut().zip(heard).for_each(|(y, x)| *y += LEVEL * x);
             }
         }
     }

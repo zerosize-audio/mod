@@ -15,6 +15,33 @@ pub(crate) fn random(parts: &[u64]) -> f32 {
     (hash(parts) >> 40) as f32 / 16_777_216.0
 }
 
+/// Chance for one module, in one section of the song.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Dice {
+    /// The seed for all, the slot, the seed of the module, and the section.
+    pub of: [u64; 4],
+}
+
+impl Dice {
+    fn parts(self, parts: [i64; 3]) -> [u64; 7] {
+        std::array::from_fn(|i| if i < 4 { self.of[i] } else { parts[i - 4].cast_unsigned() })
+    }
+
+    /// From 0 up to, but without, 1.
+    pub fn roll(self, parts: [i64; 3]) -> f32 {
+        random(&self.parts(parts))
+    }
+
+    pub fn bits(self, parts: [i64; 3]) -> u64 {
+        hash(&self.parts(parts))
+    }
+
+    /// From −1 to 1.
+    pub fn both(self, parts: [i64; 3]) -> f32 {
+        2.0 * self.roll(parts) - 1.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

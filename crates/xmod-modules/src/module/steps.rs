@@ -1,6 +1,6 @@
 //! STEPS: a step sequencer with up to 64 steps.
 
-use super::{Ctx, EVERY_4_BARS, Event, Input, Out, Reach, Start, Stepper, TICK, phrase};
+use super::{Ctx, EVERY_4_BARS, Event, Input, Out, Reach, Start, Stepper, TICK, phrase, voices::pitch};
 use crate::{
     chance::{hash, random},
     param::{Param, Span, Table},
@@ -56,6 +56,7 @@ pub(super) const TABLE: Table = Table {
         Param::new("r", "RATCHET", Span::Whole(1, 8), 1.0),
     ],
     times: MOST,
+    preset: &[],
 };
 
 /// How far back to look for the last note.
@@ -157,16 +158,16 @@ fn write(
     sounding: &mut Option<(u8, u8)>,
     frames: std::ops::Range<usize>,
 ) {
-    let (pitch, velocity) = note.map_or((0.0, 0.0), |n| ((f32::from(n.key) - 60.0) / 60.0, n.velocity));
+    let (pitch, velocity) = note.map_or((0.0, 0.0), |n| (pitch(f32::from(n.key)), n.velocity));
     for i in frames {
         let now = note.filter(|_| ctx.playing || ctx.input(Input::Clock).is_some());
         let now = now.and_then(|n| n.sounds(ctx.frame + i as i64).map(|hit| (n.key, hit)));
         if now != *sounding {
             if let Some((key, _)) = *sounding {
-                out.notes.push(Event { at: i as u8, on: false, key, velocity: 0.0 });
+                out.notes.push(Event { at: i as u8, on: false, key, velocity: 0.0, channel: 0 });
             }
             if let Some((key, _)) = now {
-                out.notes.push(Event { at: i as u8, on: true, key, velocity });
+                out.notes.push(Event { at: i as u8, on: true, key, velocity, channel: 0 });
             }
             *sounding = now;
         }

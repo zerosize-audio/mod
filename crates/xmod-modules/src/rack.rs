@@ -5,9 +5,10 @@ use std::ops::Range;
 use zerosize_xmod::Note;
 
 use crate::{
-    module::{Ctx, Event, Events, Held, Input, Kind, Lane, OUTPUTS, Out, Reach, Shared, State, TICK},
+    midi::{Controller, Midi, Sender},
+    module::{BANDS, Ctx, Event, Events, Held, Input, Kind, Lane, Memory, OUTPUTS, Out, Reach, Shared, State, TICK},
     patch::{ALL, INS, KNOBS, MACROS, NotesFrom, Patch, SLOTS},
-    program::{ALL_NODE, IN_NODES, MACRO_NODES, NODES, Program, Setting, Tap, Target, Wire},
+    program::{ALL_NODE, IN_NODES, MACRO_NODES, MIDI_NODES, NODES, Program, Setting, Tap, Target, Wire},
     scale::Scale,
     time::Song,
 };
@@ -16,7 +17,7 @@ use crate::{
 const SLOT_BITS: u32 = (1 << SLOTS) - 1;
 
 /// The most work that a jump may cost, counted in [`Reach::cost`]: about a millisecond, as it has to fit into a block.
-const RUN_UP: i64 = 8192;
+const RUN_UP: i64 = 5000;
 
 /// Where the song is at the start of a block.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -40,8 +41,10 @@ pub(crate) struct Outside {
 pub(crate) trait Host {
     /// What others send at this frame of the block.
     fn outside(&mut self, frame: usize) -> Outside;
-    /// Takes some samples of a slot, which begin at this frame of the block.
-    fn slot(&mut self, slot: usize, monitor: bool, first: usize, lanes: [&[f32]; OUTPUTS]);
+    /// Writes what others let a slot hear, from this frame of the block on.
+    fn sound(&mut self, slot: usize, first: usize, into: &mut [f32]);
+    /// Takes some samples of a slot, which begin at this frame of the block. `monitor` is for the loudspeaker.
+    fn slot(&mut self, slot: usize, monitor: Option<&[f32]>, first: usize, lanes: [&[f32]; OUTPUTS]);
     /// Takes a note of a slot.
     fn note(&mut self, slot: usize, note: Note);
 }
@@ -50,33 +53,35 @@ fn keys_in(keys: u128) -> impl Iterator<Item = u8> {
     (0..128).filter(move |key| keys & 1 << key != 0)
 }
 
-/// Keys from outside that wait for the next tick.
-struct Queue {
+/// Things from outside that wait for the next tick.
+struct Queue<T, const N: usize> {
     /// Each with the frames until it is due.
-    list: [(usize, Event); Self::SIZE],
+    list: [(usize, T); N],
     len: usize,
 }
 
-impl Queue {
-    const SIZE: usize = 512;
+impl<T: Copy, const N: usize> Queue<T, N> {
+    fn new(nothing: T) -> Self {
+        Self { list: [(0, nothing); N], len: 0 }
+    }
 
-    fn push(&mut self, due: usize, event: Event) {
-        // Ends always find room.
-        if self.len < if event.on { Self::SIZE / 2 } else { Self::SIZE } {
-            self.list[self.len] = (due, event);
+    /// Takes it if there are fewer than `most`.
+    fn push(&mut self, due: usize, item: T, most: usize) {
+        if self.len < most.min(N) {
+            self.list[self.len] = (due, item);
             self.len += 1;
         }
     }
 
     /// Takes out what is due within `frames`, and calls `take` with it.
-    fn due(&mut self, frames: usize, mut take: impl FnMut(usize, Event)) {
+    fn due(&mut self, frames: usize, mut take: impl FnMut(usize, T)) {
         let mut kept = 0;
         for i in 0..self.len {
-            let (due, event) = self.list[i];
+            let (due, item) = self.list[i];
             if due < frames {
-                take(due, event);
+                take(due, item);
             } else {
-                self.list[kept] = (due, event);
+                self.list[kept] = (due, item);
                 kept += 1;
             }
         }
@@ -88,6 +93,48 @@ impl Queue {
     }
 }
 
+const WAITING: usize = 512;
+
+/// What comes from the user and the host, as modules hear it.
+struct Ears {
+    midi: Midi,
+    /// The last tick of the sidechain, and of what each slot hears through XMOD. The sound of this tick may not be there
+    /// yet, as it can end in the next block.
+    side: Lane,
+    sounds: [Lane; SLOTS],
+    /// Keys of the host's that are held, a bit for each.
+    keys: u128,
+    /// The lowest of the last chord, and its notes, a bit for each of the twelve.
+    root: Option<u8>,
+    chord: u16,
+}
+
+impl Ears {
+    fn take(&mut self, event: Event) {
+        let bit = 1 << event.key;
+        if !event.on {
+            self.keys &= !bit;
+            return;
+        }
+        if self.keys == 0 {
+            (self.root, self.chord) = (None, 0);
+        }
+        self.keys |= bit;
+        self.root = Some(self.root.map_or(event.key, |root| root.min(event.key)));
+        self.chord |= 1 << (event.key % 12);
+    }
+
+    /// The scale that the keys ask for. What was played last stays.
+    fn scale(&self, follows: usize, root: usize, scale: usize) -> Scale {
+        let played = self.root.map(|root| usize::from(root) % 12);
+        match follows {
+            1 => Scale::new(played.unwrap_or(root), scale),
+            2 => played.and_then(|root| Scale::of(root, self.chord)).unwrap_or_else(|| Scale::new(root, scale)),
+            _ => Scale::new(root, scale),
+        }
+    }
+}
+
 /// Plays a patch. Belongs to the thread that renders, where it neither allocates nor waits.
 ///
 /// Before each block, say where the song is with [`locate`](Self::locate) and pass on the keys with
@@ -95,9 +142,19 @@ impl Queue {
 #[cfg_attr(test, allow(clippy::struct_excessive_bools))]
 pub struct Rack {
     program: Box<Program>,
-    states: [State; SLOTS],
+    states: Box<[State]>,
+    /// Room for the states while a jump tries something.
+    spare: Box<[State]>,
+    memories: Box<[Memory]>,
     outs: Box<[Out]>,
-    keys: Box<Queue>,
+    keys: Box<Queue<Event, WAITING>>,
+    controls: Box<Queue<(Controller, f32), WAITING>>,
+    /// The controller that was moved last, and how often any was.
+    moved: Option<(u32, Controller)>,
+    ears: Box<Ears>,
+    /// The sidechain of the next block.
+    side: Vec<f32>,
+    sender: Sender,
     /// For each slot, the keys that were held before the tick, and those that the others know of.
     held: Box<[Held; SLOTS]>,
     sent: [u128; SLOTS],
@@ -113,21 +170,40 @@ pub struct Rack {
     jumped: bool,
     /// Slots whose notes have to end, and start again if they are still held.
     resync: u32,
+    /// Slots that a button starts again.
+    restart: u32,
     /// The last jump would have cost too much to be exact.
     #[cfg(test)]
     pub cut_short: bool,
 }
 
 impl Rack {
+    /// Frames of a block for which there is a sidechain.
+    const LONGEST: usize = 16_384;
+
     /// A rack that plays `patch` at this sample rate. Until it hears of a song, it runs by itself.
     #[must_use]
     pub fn new(rate: f64, patch: &Patch) -> Self {
         let program = Box::new(Program::new(patch));
         Self {
-            states: program.kinds.map(|kind| kind.map_or(State::Empty, State::new)),
+            states: program.kinds.iter().map(|kind| kind.map_or(State::Empty, State::new)).collect(),
+            spare: vec![State::Empty; SLOTS].into(),
+            memories: vec![Memory::NEW; SLOTS].into(),
             program,
             outs: vec![Out::SILENT; NODES].into(),
-            keys: Box::new(Queue { list: [(0, Event::default()); Queue::SIZE], len: 0 }),
+            keys: Box::new(Queue::new(Event::default())),
+            controls: Box::new(Queue::new((Controller::Bend, 0.0))),
+            moved: None,
+            ears: Box::new(Ears {
+                midi: Midi::default(),
+                side: [0.0; TICK],
+                sounds: [[0.0; TICK]; SLOTS],
+                keys: 0,
+                root: None,
+                chord: 0,
+            }),
+            side: Vec::with_capacity(Self::LONGEST),
+            sender: Sender::new(),
             held: Box::new([Held::NONE; SLOTS]),
             sent: [0; SLOTS],
             song: Song::new(rate, 120.0, 4.0),
@@ -138,6 +214,7 @@ impl Rack {
             fresh: 0,
             jumped: true,
             resync: 0,
+            restart: 0,
             #[cfg(test)]
             cut_short: false,
         }
@@ -147,9 +224,12 @@ impl Rack {
     /// there go on where they are.
     pub fn load(&mut self, program: &mut Box<Program>) {
         std::mem::swap(&mut self.program, program);
+        self.sender.change(&program.outs, &self.program.outs);
         for (i, state) in self.states.iter_mut().enumerate() {
             let kind = self.program.kinds[i];
-            if state.kind() != kind {
+            // Keys that it holds would never be let go by someone else.
+            let other_keys = state.is_live() && self.program.notes[i] != program.notes[i];
+            if state.kind() != kind || other_keys {
                 *state = kind.map_or(State::Empty, State::new);
                 self.outs[i] = Out::SILENT;
                 self.held[i].keys = 0;
@@ -204,10 +284,82 @@ impl Rack {
     pub fn note(&mut self, note: Note) {
         let due = note.frame() as usize + TICK;
         let event = match note {
-            Note::On { key, velocity, .. } => Event { at: 0, on: true, key: key % 128, velocity },
-            Note::Off { key, .. } => Event { at: 0, on: false, key: key % 128, velocity: 0.0 },
+            Note::On { key, velocity, channel, .. } => Event { at: 0, on: true, key: key % 128, velocity, channel },
+            Note::Off { key, channel, .. } => Event { at: 0, key: key % 128, channel, ..Event::default() },
         };
-        self.keys.push(due, event);
+        // Ends always find room.
+        self.keys.push(due, event, if event.on { WAITING / 2 } else { WAITING });
+    }
+
+    /// A wheel or a controller has moved: from −1 to 1 for the pitch wheel, from 0 to 1 for the others. Like keys, it is
+    /// heard one tick later.
+    pub fn control(&mut self, frame: u32, controller: Controller, value: f32) {
+        if value.is_finite() {
+            self.controls.push(frame as usize + TICK, (controller, value), WAITING);
+            self.moved = Some((self.moved.map_or(1, |(count, _)| count.wrapping_add(1)), controller));
+        }
+    }
+
+    /// The controller that was moved last, with a number that changes each time.
+    #[must_use]
+    pub const fn moved(&self) -> Option<(u32, Controller)> {
+        self.moved
+    }
+
+    /// Where a controller stands, as the last tick heard it.
+    #[must_use]
+    pub fn controller(&self, controller: Controller) -> f32 {
+        self.ears.midi.get(controller)
+    }
+
+    /// The sidechain of the next block. Without it, there is silence. FOLLOW hears it one tick later.
+    pub fn sidechain(&mut self, [left, right]: [&[f32]; 2]) {
+        self.side.clear();
+        self.side.extend(left.iter().zip(right).take(Self::LONGEST).map(|(l, r)| f32::midpoint(*l, *r)));
+    }
+
+    /// Notes for the host, from the last block. They are not in the order of their frames.
+    #[must_use]
+    pub fn host_notes(&self) -> &[Note] {
+        self.sender.notes()
+    }
+
+    /// Starts a slot again, like a pulse at its RESET. KEYS lets go of all keys.
+    pub fn restart(&mut self, slot: usize) {
+        if slot < SLOTS {
+            self.restart |= 1 << slot;
+        }
+    }
+
+    /// The notes that a slot holds, a bit for each key.
+    #[must_use]
+    pub fn held(&self, slot: usize) -> u128 {
+        self.sent.get(slot).copied().unwrap_or(0)
+    }
+
+    /// The keys of the host's that are held, a bit for each.
+    #[must_use]
+    pub fn host_keys(&self) -> u128 {
+        self.ears.keys
+    }
+
+    /// The scale as it is now, which may follow the keys.
+    #[must_use]
+    pub fn scale(&self) -> Scale {
+        self.program.shared(&self.ears).scale
+    }
+
+    /// What FOLLOW hears in this slot: how loud it is in decibels, and how strong each of its bands is, from 0 to 1.
+    #[must_use]
+    pub fn sound(&self, slot: usize) -> Option<(f32, [f32; BANDS])> {
+        self.states.get(slot)?.sound(&self.program.values[slot].heard)
+    }
+
+    /// The number of the section of the song that NEW SEED EVERY has come to.
+    #[must_use]
+    pub fn section(&self) -> u64 {
+        let bars = self.program.shared(&self.ears).section;
+        bars.map_or(0, |bars| (self.song.beat(self.frame) / (bars * self.song.bar()) + 1e-6).floor() as u64)
     }
 
     /// Ends all notes that are sent, with the next block.
@@ -242,6 +394,7 @@ impl Rack {
     }
 
     pub(crate) fn render(&mut self, frames: usize, host: &mut impl Host) {
+        self.sender.begin();
         let mut done = 0;
         while done < frames {
             let tick = self.frame.div_euclid(TICK as i64);
@@ -249,20 +402,39 @@ impl Rack {
             if self.jumped || self.ready != Some(tick) {
                 let mut keys = Events::NONE;
                 self.keys.due(TICK - first, |due, event| keys.push(Event { at: (first + due) as u8, ..event }));
+                let Self { controls, ears, .. } = self;
+                controls.due(TICK - first, |_, (controller, value)| ears.midi.set(controller, value));
+                keys.iter().for_each(|event| ears.take(*event));
                 let outside = host.outside(done);
                 if std::mem::take(&mut self.jumped) {
                     self.jump(tick, &outside);
                     self.resync = SLOT_BITS;
                 }
-                self.tick(tick, SLOT_BITS, self.fresh, &outside, &keys);
+                self.play(tick, SLOT_BITS, self.fresh, &outside, Some(&keys));
                 self.fresh = 0;
                 self.ready = Some(tick);
             }
             let n = (TICK - first).min(frames - done);
             self.serve(first..first + n, done, host);
+            self.hear(first..first + n, done, host);
             self.keys.pass(n);
+            self.controls.pass(n);
             self.frame += n as i64;
             done += n;
+        }
+        self.side.clear();
+    }
+
+    /// Keeps the sound of these frames for the next tick.
+    fn hear(&mut self, part: Range<usize>, done: usize, host: &mut impl Host) {
+        let Self { ears, side, program, .. } = self;
+        for (i, y) in ears.side[part.clone()].iter_mut().enumerate() {
+            *y = side.get(done + i).copied().unwrap_or(0.0);
+        }
+        for (slot, _) in program.kinds.iter().enumerate().filter(|(_, kind)| **kind == Some(Kind::Follow)) {
+            let lane = &mut ears.sounds[slot][part.clone()];
+            lane.fill(0.0);
+            host.sound(slot, done, lane);
         }
     }
 
@@ -277,7 +449,11 @@ impl Rack {
                     host(Note::Off { frame: frame as u32, key, channel: 0 });
                 }
             };
-            let mut play = |note| host.note(slot, note);
+            let (sender, routes) = (&mut self.sender, &self.program.outs);
+            let mut play = |note| {
+                host.note(slot, note);
+                sender.send(routes, slot, note);
+            };
             if resync {
                 keys_in(*sent).for_each(|key| end(sent, key, done, &mut play));
             }
@@ -302,7 +478,9 @@ impl Rack {
                     play(Note::On { frame: frame as u32, key, channel: 0, velocity: event.velocity });
                 }
             }
-            host.slot(slot, self.program.monitor[slot], done, out.lanes.each_ref().map(|lane| &lane[part.clone()]));
+            let heard = &out.heard.as_ref().unwrap_or(&out.lanes[0])[part.clone()];
+            let monitor = self.program.monitor[slot].then_some(heard);
+            host.slot(slot, monitor, done, out.lanes.each_ref().map(|lane| &lane[part.clone()]));
         }
     }
 
@@ -318,10 +496,10 @@ impl Rack {
             return;
         }
         let now = tick - 1;
-        let states = self.states;
-        self.tick(now, SLOT_BITS, SLOT_BITS, outside, &Events::NONE);
+        self.spare.copy_from_slice(&self.states);
+        self.play(now, SLOT_BITS, SLOT_BITS, outside, None);
         let begins = self.begins(now, outside);
-        self.states = states;
+        self.states.copy_from_slice(&self.spare);
         self.held.iter_mut().for_each(|h| h.keys = 0);
         self.outs.iter_mut().for_each(|o| *o = Out::SILENT);
 
@@ -334,7 +512,7 @@ impl Rack {
                     (run, fresh) = (run | 1 << slot, fresh | 1 << slot);
                 }
             }
-            self.tick(t, run, fresh, outside, &Events::NONE);
+            self.play(t, run, fresh, outside, None);
             fresh = 0;
         }
         self.fresh = 0;
@@ -379,13 +557,15 @@ impl Rack {
         let mut lanes = [[0.0; TICK]; Input::COUNT];
         let used = self.program.inputs(slot, &self.outs, outside, &mut lanes);
         let inputs = std::array::from_fn(|i| used[i].then_some(&lanes[i]));
-        let when = When { song: self.song, tick, playing: self.playing, fresh: false };
-        self.states[slot].reach(&self.program.ctx(slot, kind, when, inputs, (&Events::NONE, &Held::NONE)))
+        let when = When { song: self.song, tick, playing: self.playing, fresh: false, live: false };
+        self.states[slot].reach(&self.program.ctx(slot, kind, when, &self.ears, inputs, (&Events::NONE, &Held::NONE)))
     }
 
-    /// Computes a tick of the slots in `run`. Those in `fresh` know nothing of what came before.
-    fn tick(&mut self, tick: i64, run: u32, fresh: u32, outside: &Outside, keys: &Events) {
-        let Self { program, states, outs, held, song, playing, .. } = self;
+    /// Computes a tick of the slots in `run`. Those in `fresh` know nothing of what came before. `keys` are those of the
+    /// host's, or `None` if this is only played to find out how it was.
+    fn play(&mut self, tick: i64, run: u32, fresh: u32, outside: &Outside, keys: Option<&Events>) {
+        let restart = if keys.is_some() { std::mem::take(&mut self.restart) } else { 0 };
+        let Self { program, states, memories, outs, held, song, playing, ears, .. } = self;
         for (held, out) in held.iter_mut().zip(outs.iter()) {
             out.notes.iter().for_each(|e| held.take(*e));
         }
@@ -398,23 +578,34 @@ impl Rack {
             program.move_values(node, outs, outside);
             if let Some(kind) = program.kinds.get(node).copied().flatten() {
                 let mut lanes = [[0.0; TICK]; Input::COUNT];
-                let used = program.inputs(node, outs, outside, &mut lanes);
+                let mut used = program.inputs(node, outs, outside, &mut lanes);
+                if restart & 1 << node != 0 {
+                    // It has to be low first to rise.
+                    let reset = Input::Reset as usize;
+                    (lanes[reset], used[reset]) = ([1.0; TICK], true);
+                    lanes[reset][0] = 0.0;
+                }
                 let inputs = std::array::from_fn(|i| used[i].then_some(&lanes[i]));
                 let played;
                 let notes = match program.notes[node] {
                     NotesFrom::Off => (&Events::NONE, &Held::NONE),
-                    NotesFrom::Keys => (keys, &Held::NONE),
+                    NotesFrom::Keys => (keys.unwrap_or(&Events::NONE), &Held::NONE),
                     NotesFrom::Slot(from) => {
                         played = outs[usize::from(from)].notes;
                         (&played, &held[usize::from(from)])
                     }
                 };
-                let when = When { song: *song, tick, playing: *playing, fresh: fresh & 1 << node != 0 };
-                states[node].run(&program.ctx(node, kind, when, inputs, notes), &mut outs[node]);
+                let fresh = fresh & 1 << node != 0;
+                let when = When { song: *song, tick, playing: *playing, fresh, live: keys.is_some() };
+                let ctx = program.ctx(node, kind, when, ears, inputs, notes);
+                states[node].run(&ctx, &mut outs[node], &mut memories[node]);
             } else if node != ALL_NODE {
-                let value = match node.checked_sub(IN_NODES.start) {
-                    Some(i) => outside.ins[i],
-                    None => program.values[node].heard[0],
+                let value = if let Some(i) = node.checked_sub(MIDI_NODES.start) {
+                    program.midi[i].map_or(0.0, |controller| ears.midi.get(controller))
+                } else if let Some(i) = node.checked_sub(IN_NODES.start) {
+                    outside.ins[i]
+                } else {
+                    program.values[node].heard[0]
                 };
                 outs[node].lanes[0].fill(value);
                 outs[node].ends[0] = value;
@@ -430,6 +621,8 @@ struct When {
     tick: i64,
     playing: bool,
     fresh: bool,
+    /// Not only played to find out how it was.
+    live: bool,
 }
 
 impl Program {
@@ -438,10 +631,11 @@ impl Program {
         slot: usize,
         kind: Kind,
         when: When,
+        ears: &'a Ears,
         inputs: [Option<&'a Lane>; Input::COUNT],
         (notes, held): (&'a Events, &'a Held),
     ) -> Ctx<'a> {
-        let When { song, tick, playing, fresh } = when;
+        let When { song, tick, playing, fresh, live } = when;
         Ctx {
             heard: &self.values[slot].heard,
             table: kind.table(),
@@ -455,17 +649,20 @@ impl Program {
             played: matches!(self.notes[slot], NotesFrom::Slot(_)),
             moved: self.latched[slot],
             slot,
-            shared: self.shared(),
+            shared: self.shared(ears),
+            midi: &ears.midi,
+            audio: live.then_some([&ears.side, &ears.sounds[slot]]),
+            formulas: &self.formulas[slot],
         }
     }
 
-    fn shared(&self) -> Shared {
+    fn shared(&self, ears: &Ears) -> Shared {
         let heard = &self.values[ALL_NODE].heard;
         let at = |i: usize| ALL.single[i].span.at(heard[i]);
         let section = at(4) as i32;
         Shared {
             swing: f64::from(at(0)) / 100.0,
-            scale: Scale::new(at(1) as usize, at(2) as usize),
+            scale: ears.scale(at(5) as usize, at(1) as usize, at(2) as usize),
             seed: at(3) as u64,
             section: (section > 0).then(|| f64::from(1 << (section - 1))),
         }
@@ -526,6 +723,7 @@ impl Program {
     fn is_bipolar(&self, tap: Tap) -> bool {
         match self.kinds.get(tap.node) {
             Some(kind) => kind.is_some_and(|k| k.is_bipolar(tap.output, &self.values[tap.node].heard)),
+            None if MIDI_NODES.contains(&tap.node) => self.midi[tap.node - MIDI_NODES.start] == Some(Controller::Bend),
             None => IN_NODES.contains(&tap.node),
         }
     }

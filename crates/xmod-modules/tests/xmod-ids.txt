@@ -4,6 +4,7 @@ in3
 in4
 slot1.a
 slot1.audio
+slot1.audio_in
 slot1.b
 slot1.c
 slot1.clock
@@ -20,6 +21,7 @@ slot1.notes
 slot1.reset
 slot10.a
 slot10.audio
+slot10.audio_in
 slot10.b
 slot10.c
 slot10.clock
@@ -36,6 +38,7 @@ slot10.notes
 slot10.reset
 slot11.a
 slot11.audio
+slot11.audio_in
 slot11.b
 slot11.c
 slot11.clock
@@ -52,6 +55,7 @@ slot11.notes
 slot11.reset
 slot12.a
 slot12.audio
+slot12.audio_in
 slot12.b
 slot12.c
 slot12.clock
@@ -68,6 +72,7 @@ slot12.notes
 slot12.reset
 slot13.a
 slot13.audio
+slot13.audio_in
 slot13.b
 slot13.c
 slot13.clock
@@ -84,6 +89,7 @@ slot13.notes
 slot13.reset
 slot14.a
 slot14.audio
+slot14.audio_in
 slot14.b
 slot14.c
 slot14.clock
@@ -100,6 +106,7 @@ slot14.notes
 slot14.reset
 slot15.a
 slot15.audio
+slot15.audio_in
 slot15.b
 slot15.c
 slot15.clock
@@ -116,6 +123,7 @@ slot15.notes
 slot15.reset
 slot16.a
 slot16.audio
+slot16.audio_in
 slot16.b
 slot16.c
 slot16.clock
@@ -132,6 +140,7 @@ slot16.notes
 slot16.reset
 slot2.a
 slot2.audio
+slot2.audio_in
 slot2.b
 slot2.c
 slot2.clock
@@ -148,6 +157,7 @@ slot2.notes
 slot2.reset
 slot3.a
 slot3.audio
+slot3.audio_in
 slot3.b
 slot3.c
 slot3.clock
@@ -164,6 +174,7 @@ slot3.notes
 slot3.reset
 slot4.a
 slot4.audio
+slot4.audio_in
 slot4.b
 slot4.c
 slot4.clock
@@ -180,6 +191,7 @@ slot4.notes
 slot4.reset
 slot5.a
 slot5.audio
+slot5.audio_in
 slot5.b
 slot5.c
 slot5.clock
@@ -196,6 +208,7 @@ slot5.notes
 slot5.reset
 slot6.a
 slot6.audio
+slot6.audio_in
 slot6.b
 slot6.c
 slot6.clock
@@ -212,6 +225,7 @@ slot6.notes
 slot6.reset
 slot7.a
 slot7.audio
+slot7.audio_in
 slot7.b
 slot7.c
 slot7.clock
@@ -228,6 +242,7 @@ slot7.notes
 slot7.reset
 slot8.a
 slot8.audio
+slot8.audio_in
 slot8.b
 slot8.c
 slot8.clock
@@ -244,6 +259,7 @@ slot8.notes
 slot8.reset
 slot9.a
 slot9.audio
+slot9.audio_in
 slot9.b
 slot9.c
 slot9.clock

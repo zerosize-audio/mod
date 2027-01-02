@@ -3,7 +3,18 @@
 //! All values are stored from 0 to 1, so that the matrix, RANDOM and the host can treat them alike. A [`Span`] turns
 //! them into what the module works with and what the page shows.
 
-use crate::time::DIVISIONS;
+use crate::{scale::KEYS, time::DIVISIONS};
+
+/// The name of a key, such as `C#4`.
+#[must_use]
+pub fn key_name(key: u8) -> String {
+    format!("{}{}", KEYS[usize::from(key % 12)], i32::from(key / 12) - 1)
+}
+
+/// The key of a name.
+fn key_of(text: &str) -> Option<u8> {
+    (0..128).find(|key| key_name(*key) == text)
+}
 
 /// What a value from 0 to 1 stands for.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -18,6 +29,10 @@ pub enum Span {
     Hertz(f32, f32),
     /// Seconds, up to this many. 0 is 0.
     Seconds(f32),
+    /// Decibels, from the first to the second.
+    Decibels(f32, f32),
+    /// A key of MIDI, from the first to the second. 60 is C4.
+    Key(u8, u8),
     /// An index into [`DIVISIONS`], from slow to fast.
     Division,
     /// Whole numbers, with both ends.
@@ -33,6 +48,7 @@ impl Span {
         match self {
             Self::Division => Some(DIVISIONS.len()),
             Self::Whole(low, high) => Some((high - low) as usize + 1),
+            Self::Key(low, high) => Some((high - low) as usize + 1),
             Self::Choice(words) => Some(words.len()),
             _ => None,
         }
@@ -48,7 +64,9 @@ impl Span {
             Self::Turns(most) => x * most,
             Self::Hertz(low, high) => low * (high / low).powf(x),
             Self::Seconds(most) => most * x * x * x,
+            Self::Decibels(low, high) => low + (high - low) * x,
             Self::Whole(low, _) => low as f32 + self.nearest(x),
+            Self::Key(low, _) => f32::from(low) + self.nearest(x),
             Self::Division | Self::Choice(_) => self.nearest(x),
         }
     }
@@ -67,7 +85,9 @@ impl Span {
             Self::Turns(most) => y / most,
             Self::Hertz(low, high) => (y / low).ln() / (high / low).ln(),
             Self::Seconds(most) => (y / most).cbrt(),
+            Self::Decibels(low, high) => (y - low) / (high - low),
             Self::Whole(low, _) => (y - low as f32) / last,
+            Self::Key(low, _) => (y - f32::from(low)) / last,
             Self::Division | Self::Choice(_) => y / last,
         };
         if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 }
@@ -92,7 +112,9 @@ impl Span {
             Self::Seconds(_) if y >= 1.0 => format!("{y:.2} S"),
             Self::Seconds(_) if (5e-5..0.00995).contains(&y) => format!("{:.1} MS", y * 1000.0),
             Self::Seconds(_) => format!("{:.0} MS", y * 1000.0),
+            Self::Decibels(..) => format!("{:.0} DB", y.round() + 0.0),
             Self::Whole(..) => format!("{y:.0}"),
+            Self::Key(..) => key_name(y as u8),
             Self::Division => DIVISIONS[y as usize].name.to_owned(),
             Self::Choice(words) => words[y as usize].to_owned(),
         }
@@ -107,6 +129,9 @@ impl Span {
         let index = match self {
             Self::Division => Some(named(Box::new(DIVISIONS.iter().map(|d| d.name)))?),
             Self::Choice(words) => Some(named(Box::new(words.iter().copied()))?),
+            Self::Key(low, high) if let Some(key) = key_of(&text) => {
+                return Some(self.from(f32::from(key.clamp(low, high))));
+            }
             _ => None,
         };
         if let Some(index) = index {
@@ -117,7 +142,10 @@ impl Span {
         let y = match (self, unit) {
             (Self::Percent(_) | Self::Bipolar, "" | "%") => number / 100.0,
             (Self::Turns(_), "" | "°") => number / 360.0,
-            (Self::Hertz(..), "" | "HZ") | (Self::Seconds(_), "S") | (Self::Whole(..), "") => number,
+            (Self::Hertz(..), "" | "HZ")
+            | (Self::Seconds(_), "S")
+            | (Self::Whole(..) | Self::Key(..), "")
+            | (Self::Decibels(..), "" | "DB") => number,
             (Self::Hertz(..), "KHZ") => number * 1000.0,
             (Self::Seconds(_), "" | "MS") => number / 1000.0,
             _ => return None,
@@ -156,13 +184,15 @@ pub struct Table {
     pub each: &'static [Param],
     /// How many steps there are.
     pub times: usize,
+    /// What a new module has for some of the steps, by id.
+    pub preset: &'static [(&'static str, f32)],
 }
 
 impl Table {
     /// One without steps.
     #[must_use]
     pub const fn new(single: &'static [Param]) -> Self {
-        Self { single, each: &[], times: 0 }
+        Self { single, each: &[], times: 0, preset: &[] }
     }
 
     /// How many values there are.
@@ -211,10 +241,29 @@ impl Table {
         })
     }
 
+    /// The value of a single parameter, in the numbers of its span.
+    pub(crate) fn at(&self, values: &[f32], index: usize) -> f32 {
+        self.single[index].span.at(values[index])
+    }
+
+    /// The value of the parameter `j` of a step.
+    pub(crate) fn each_at(&self, values: &[f32], step: usize, j: usize) -> f32 {
+        self.each[j].span.at(values[self.single.len() + step * self.each.len() + j])
+    }
+
     /// The values of a new module.
     #[must_use]
     pub fn start(&self) -> Vec<f32> {
-        (0..self.len()).filter_map(|i| self.get(i)).map(|(p, _)| p.span.from(p.start)).collect()
+        let mut values: Vec<_> =
+            (0..self.len()).filter_map(|i| self.get(i)).map(|(p, _)| p.span.from(p.start)).collect();
+        for (id, value) in self.preset {
+            if let Some(i) = self.find(id)
+                && let Some((param, _)) = self.get(i)
+            {
+                values[i] = param.span.from(*value);
+            }
+        }
+        values
     }
 }
 
@@ -231,6 +280,9 @@ mod tests {
             Span::Hertz(0.01, 5000.0),
             Span::Seconds(10.0),
             Span::Division,
+            Span::Decibels(-60.0, 24.0),
+            Span::Key(0, 127),
+            Span::Key(24, 96),
             Span::Whole(-21, 21),
             Span::Choice(&["A", "B", "C"]),
             Span::Choice(&["ONLY"]),
@@ -255,6 +307,9 @@ mod tests {
             Span::Hertz(0.01, 5000.0),
             Span::Seconds(10.0),
             Span::Division,
+            Span::Decibels(-60.0, 24.0),
+            Span::Key(0, 127),
+            Span::Key(24, 96),
             Span::Whole(-21, 21),
             Span::Choice(&["A", "THERE AND BACK", "C"]),
         ];

@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize};
 use zerosize_xmod::Curve;
 
 use crate::{
-    module::{Kind, OUTPUTS, PHRASES},
+    chance::Dice,
+    midi::{Controller, MIDI_INS, MIDI_OUTS, NoteOut},
+    module::{Formula, Kind, OUTPUTS, PHRASES},
     param::{Param, Span, Table},
-    scale::{KEYS, SCALES},
+    scale::{KEYS, SCALES, Scale},
 };
 
 /// How many modules there can be.
@@ -29,6 +31,7 @@ pub static ALL: Table = Table::new(&[
     Param::new("scale", "SCALE", Span::Choice(&SCALES), 1.0),
     Param::new("seed", "SEED", Span::Whole(0, 9999), 0.0),
     Param::new("new_seed", "NEW SEED EVERY", Span::Choice(&PHRASES), 0.0),
+    Param::new("follow", "SCALE IS", Span::Choice(&["FIXED", "FOLLOWS KEYS", "FOLLOWS CHORD"]), 0.0),
 ]);
 
 /// What plays the notes that a module takes.
@@ -55,15 +58,31 @@ pub struct Slot {
     pub values: Vec<f32>,
     /// What plays it.
     pub notes: NotesFrom,
-    /// Output A is heard.
+    /// Output A is heard. For FOLLOW, it is the sound that it listens to.
     pub monitor: bool,
+    /// What the outputs of FORMULA are. Empty for the others.
+    pub formulas: [Formula; OUTPUTS],
+    /// As the user calls the knobs of FORMULA. Without one, a knob has the name of its table.
+    pub knob_names: [String; KNOBS],
 }
 
 impl Slot {
     /// A new module.
     #[must_use]
     pub fn new(kind: Kind) -> Self {
-        Self { kind, name: kind.name().to_owned(), values: kind.table().start(), notes: NotesFrom::Off, monitor: false }
+        Self {
+            kind,
+            name: kind.name().to_owned(),
+            values: kind.table().start(),
+            notes: if kind.needs_notes() { NotesFrom::Keys } else { NotesFrom::Off },
+            monitor: false,
+            formulas: if kind == Kind::Formula {
+                ["sin(beat / 4)", "curve(vel, k1) * gate", "", ""].map(Formula::new)
+            } else {
+                Default::default()
+            },
+            knob_names: Default::default(),
+        }
     }
 
     /// Sets what `id` names, in the numbers that the page shows. For choices, this is the index. Returns whether there is
@@ -101,13 +120,15 @@ pub enum RouteFrom {
     Macro(u8),
     /// What another plugin sends to an input.
     In(u8),
+    /// A controller, by its place in [`Patch::midi`].
+    Midi(u8),
 }
 
 /// Where a route ends.
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum RouteTo {
-    /// A setting of a slot by its id, or `clock`, `reset` or `sample`.
+    /// A setting of a slot by its id, or an [`Input`](crate::Input) by its.
     Slot(u8, String),
     /// A macro.
     Macro(u8),
@@ -118,6 +139,12 @@ pub enum RouteTo {
 /// A name of something that there is not.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Unknown(String);
+
+impl Unknown {
+    pub(crate) fn new(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+}
 
 impl fmt::Display for Unknown {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -145,7 +172,8 @@ impl FromStr for RouteFrom {
         slot()
             .or_else(|| number(text, "macro", MACROS).map(Self::Macro))
             .or_else(|| number(text, "in", INS).map(Self::In))
-            .ok_or_else(|| Unknown(text.to_owned()))
+            .or_else(|| number(text, "midi", MIDI_INS).map(Self::Midi))
+            .ok_or_else(|| Unknown::new(text))
     }
 }
 
@@ -157,6 +185,7 @@ impl fmt::Display for RouteFrom {
             }
             Self::Macro(i) => write!(f, "macro{}", i + 1),
             Self::In(i) => write!(f, "in{}", i + 1),
+            Self::Midi(i) => write!(f, "midi{}", i + 1),
         }
     }
 }
@@ -172,7 +201,7 @@ impl FromStr for RouteTo {
         slot()
             .or_else(|| number(text, "macro", MACROS).map(Self::Macro))
             .or_else(|| ALL.find(text).map(|_| Self::All(text.to_owned())))
-            .ok_or_else(|| Unknown(text.to_owned()))
+            .ok_or_else(|| Unknown::new(text))
     }
 }
 
@@ -240,6 +269,16 @@ pub struct Patch {
     pub macros: [f32; MACROS],
     /// As the user calls them.
     pub macro_names: [String; MACROS],
+    /// The controllers that routes can start from.
+    pub midi: [Option<Controller>; MIDI_INS],
+    /// Notes for the host. At most [`MIDI_OUTS`]. Those after that are ignored.
+    pub outs: Vec<NoteOut>,
+}
+
+fn controllers() -> [Option<Controller>; MIDI_INS] {
+    let mut all = [None; MIDI_INS];
+    all[..3].copy_from_slice(&[Controller::Bend, Controller::Pressure, Controller::Cc(1)].map(Some));
+    all
 }
 
 impl Default for Patch {
@@ -250,6 +289,8 @@ impl Default for Patch {
             all: ALL.start(),
             macros: [0.0; MACROS],
             macro_names: std::array::from_fn(|i| format!("MACRO {}", i + 1)),
+            midi: controllers(),
+            outs: Vec::new(),
         }
     }
 }
@@ -262,6 +303,18 @@ impl Patch {
     /// If one of them does not exist.
     pub fn route(&mut self, from: &str, to: &str, depth: f32) -> Result<&mut Route, Unknown> {
         Ok(self.routes.push_mut(Route::new(from.parse()?, to.parse()?, depth)))
+    }
+
+    /// The scale that is set, whatever the keys do.
+    #[must_use]
+    pub fn scale(&self) -> Scale {
+        Scale::new(ALL.at(&self.all, 1) as usize, ALL.at(&self.all, 2) as usize)
+    }
+
+    /// Chance for a slot, with the index of its seed.
+    pub(crate) fn dice(&self, slot: usize, seed: usize, section: u64) -> Dice {
+        let own = self.slots[slot].as_ref().map_or(0.0, |s| s.kind.table().at(&s.values, seed));
+        Dice { of: [ALL.at(&self.all, 3) as u64, slot as u64, own as u64, section] }
     }
 }
 
@@ -286,7 +339,7 @@ fn save(table: &Table, span: impl Fn(usize) -> Option<Span>, values: &[f32]) -> 
         }
         let value = match span {
             Span::Choice(_) | Span::Division => Saved::Word(span.text(*x)),
-            Span::Whole(..) => Saved::Number(span.at(*x)),
+            Span::Whole(..) | Span::Key(..) => Saved::Number(span.at(*x)),
             _ => Saved::Number(*x),
         };
         saved.insert(id, value);
@@ -308,7 +361,7 @@ fn load(table: &Table, span: impl Fn(usize, &[f32]) -> Option<Span>, saved: &Val
                     let n = span.steps().unwrap_or(0);
                     (0..n).map(|i| span.from(i as f32)).find(|x| span.text(*x) == *word)
                 }
-                Saved::Number(x) if matches!(span, Span::Whole(..)) => Some(span.from(*x)),
+                Saved::Number(x) if matches!(span, Span::Whole(..) | Span::Key(..)) => Some(span.from(*x)),
                 Saved::Number(x) => Some(*x),
             };
             if let Some(x) = x.filter(|x| x.is_finite()) {
@@ -329,6 +382,12 @@ struct SavedSlot {
     notes: NotesFrom,
     #[serde(default)]
     monitor: bool,
+    /// The four of a FORMULA.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    formulas: Vec<Formula>,
+    /// By the number of the knob, from 1.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    knob_names: BTreeMap<u8, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -341,6 +400,15 @@ struct SavedPatch {
     all: Values,
     #[serde(default)]
     macros: Vec<(String, f32)>,
+    /// Patches from before there were any have the usual ones.
+    #[serde(default = "usual")]
+    midi: Vec<Option<Controller>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outs: Vec<NoteOut>,
+}
+
+fn usual() -> Vec<Option<Controller>> {
+    controllers().into()
 }
 
 impl Serialize for Patch {
@@ -351,11 +419,18 @@ impl Serialize for Patch {
             values: save(slot.kind.table(), |i| slot.kind.span(i, &slot.values), &slot.values),
             notes: slot.notes,
             monitor: slot.monitor,
+            formulas: if slot.kind == Kind::Formula { slot.formulas.to_vec() } else { Vec::new() },
+            knob_names: (1..)
+                .zip(&slot.knob_names)
+                .filter(|(_, n)| !n.is_empty())
+                .map(|(i, n)| (i, n.clone()))
+                .collect(),
         };
         let slots = (1..).zip(&self.slots).filter_map(|(n, s)| Some((n, slot(s.as_ref()?)))).collect();
         let all = save(&ALL, |i| ALL.get(i).map(|(p, _)| p.span), &self.all);
         let macros = self.macro_names.iter().cloned().zip(self.macros).collect();
-        SavedPatch { slots, routes: self.routes.clone(), all, macros }.serialize(serializer)
+        SavedPatch { slots, routes: self.routes.clone(), all, macros, midi: self.midi.into(), outs: self.outs.clone() }
+            .serialize(serializer)
     }
 }
 
@@ -366,13 +441,27 @@ impl<'de> Deserialize<'de> for Patch {
         patch.all = load(&ALL, |i, _| ALL.get(i).map(|(p, _)| p.span), &saved.all);
         for (i, slot) in saved.slots {
             let Some(place) = usize::from(i).checked_sub(1).and_then(|i| patch.slots.get_mut(i)) else { continue };
-            let SavedSlot { module, name, values, notes, monitor } = slot;
+            let SavedSlot { module, name, values, notes, monitor, formulas, knob_names } = slot;
             let values = load(module.table(), |i, v| module.span(i, v), &values);
-            *place = Some(Slot { kind: module, name, values, notes, monitor });
+            let mut new = Slot { name, values, notes, monitor, ..Slot::new(module) };
+            new.formulas.iter_mut().zip(formulas).for_each(|(place, formula)| *place = formula);
+            for (i, name) in knob_names {
+                if let Some(place) = usize::from(i).checked_sub(1).and_then(|i| new.knob_names.get_mut(i)) {
+                    *place = name;
+                }
+            }
+            *place = Some(new);
         }
         for (i, (name, value)) in saved.macros.into_iter().enumerate().take(MACROS) {
             patch.macro_names[i] = name;
             patch.macros[i] = if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
+        }
+        patch.midi = std::array::from_fn(|i| saved.midi.get(i).copied().flatten());
+        patch.outs = saved.outs;
+        patch.outs.truncate(MIDI_OUTS);
+        for out in &mut patch.outs {
+            (out.slot, out.channel, out.octave) = (out.slot % SLOTS as u8, out.channel % 16, out.octave.clamp(-4, 4));
+            out.velocity = if out.velocity.is_finite() { out.velocity.clamp(0.0, 2.0) } else { 1.0 };
         }
         Ok(patch)
     }

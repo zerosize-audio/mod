@@ -5,15 +5,17 @@ use std::ops::Range;
 use zerosize_xmod::Curve;
 
 use crate::{
-    module::{Input, Kind},
+    midi::{Controller, MIDI_INS, MIDI_OUTS, NoteOut},
+    module::{Formula, Formulas, Input, Kind},
     patch::{ALL, INS, MACROS, NotesFrom, Patch, ROUTES, Route, RouteFrom, RouteTo, SLOTS},
 };
 
-/// What computes something: the slots, then the settings for all, the macros and the inputs.
-pub(crate) const NODES: usize = SLOTS + 1 + MACROS + INS;
+/// What computes something: the slots, then the settings for all, the macros, the inputs and the controllers.
+pub(crate) const NODES: usize = SLOTS + 1 + MACROS + INS + MIDI_INS;
 pub(crate) const ALL_NODE: usize = SLOTS;
 pub(crate) const MACRO_NODES: Range<usize> = ALL_NODE + 1..ALL_NODE + 1 + MACROS;
-pub(crate) const IN_NODES: Range<usize> = MACRO_NODES.end..NODES;
+pub(crate) const IN_NODES: Range<usize> = MACRO_NODES.end..MACRO_NODES.end + INS;
+pub(crate) const MIDI_NODES: Range<usize> = IN_NODES.end..NODES;
 
 /// An output, by its node.
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +30,7 @@ impl From<RouteFrom> for Tap {
             RouteFrom::Slot(slot, output) => (usize::from(slot), usize::from(output)),
             RouteFrom::Macro(i) => (MACRO_NODES.start + usize::from(i), 0),
             RouteFrom::In(i) => (IN_NODES.start + usize::from(i), 0),
+            RouteFrom::Midi(i) => (MIDI_NODES.start + usize::from(i), 0),
         };
         Self { node, output }
     }
@@ -75,9 +78,13 @@ pub struct Program {
     /// Nodes, each after those that move it.
     pub(crate) order: Vec<usize>,
     /// For each node, a bit for every one that it needs, directly or not, and for itself.
-    pub(crate) needs: [u32; NODES],
+    pub(crate) needs: [u64; NODES],
     /// For each slot, whether a route leads to a setting that is read only when a step starts.
     pub(crate) latched: [bool; SLOTS],
+    /// Empty for what is no FORMULA.
+    pub(crate) formulas: Vec<Formulas>,
+    pub(crate) midi: [Option<Controller>; MIDI_INS],
+    pub(crate) outs: Vec<NoteOut>,
     loops: Vec<Vec<usize>>,
 }
 
@@ -111,12 +118,7 @@ fn resolve(patch: &Patch, number: usize, route: &Route) -> Result<(usize, Settin
         RouteTo::Slot(slot, id) => {
             let node = usize::from(*slot);
             let kind = patch.slots[node].as_ref().ok_or(Idle::Empty)?.kind;
-            let input = match id.as_str() {
-                "clock" => Some(Input::Clock),
-                "reset" => Some(Input::Reset),
-                "sample" => Some(Input::Sample),
-                _ => None,
-            };
+            let input = Input::ALL.into_iter().find(|input| input.id() == id);
             let place = match input {
                 Some(input) => kind.inputs().contains(&input).then_some(Setting::Input(input)),
                 None => kind.table().find(id).map(Setting::Value),
@@ -157,7 +159,7 @@ impl Program {
         });
 
         // What each node needs directly.
-        let mut needs = [0_u32; NODES];
+        let mut needs = [0_u64; NODES];
         let (mut targets, mut wires) = (Vec::<Target>::new(), Vec::new());
         for (node, place, wire) in found {
             needs[node] |= 1 << wire.from.node | wire.by.map_or(0, |by| 1 << by.node);
@@ -191,7 +193,7 @@ impl Program {
             if let NotesFrom::Slot(from) = notes[i] {
                 needs[i] |= 1 << from;
             }
-            if matches!(slot.kind, Kind::Steps | Kind::Hold) {
+            if slot.kind.needs_all() {
                 needs[i] |= 1 << ALL_NODE;
             }
         }
@@ -218,6 +220,11 @@ impl Program {
             order,
             needs,
             latched,
+            formulas: (0..SLOTS)
+                .map(|i| slot(i).map_or_else(Formulas::default, |s| s.formulas.each_ref().map(Formula::code)))
+                .collect(),
+            midi: patch.midi,
+            outs: patch.outs.iter().take(MIDI_OUTS).cloned().collect(),
             loops,
         }
     }
@@ -237,8 +244,8 @@ impl Program {
 }
 
 /// Puts each node after those that it needs. Where they need each other in a circle, one of them goes first.
-fn sort(needs: &[u32; NODES], used: impl Fn(usize) -> bool) -> (Vec<usize>, Vec<Vec<usize>>) {
-    let all = (0..NODES).filter(|n| used(*n)).fold(0_u32, |bits, n| bits | 1 << n);
+fn sort(needs: &[u64; NODES], used: impl Fn(usize) -> bool) -> (Vec<usize>, Vec<Vec<usize>>) {
+    let all = (0..NODES).filter(|n| used(*n)).fold(0_u64, |bits, n| bits | 1 << n);
     let (mut order, mut loops) = (Vec::with_capacity(NODES), Vec::new());
     let mut left = all;
     while left != 0 {

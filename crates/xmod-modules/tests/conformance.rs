@@ -18,6 +18,9 @@ fn patch(kind: Kind) -> Patch {
             Kind::Env => &[("k1", 0.01), ("k3", 0.02), ("k7", 0.3), ("k8", 1.0)],
             Kind::Hold => &[("k1", 18.0), ("k2", 0.5), ("k5", 0.5), ("k6", 5.0), ("k7", 0.5)],
             Kind::Steps => &[("k5", 0.7), ("k2", 2.0)],
+            Kind::Follow => &[("from", 1.0)],
+            // The others have tests of their own.
+            _ => &[],
         };
         for (id, value) in values {
             assert!(slot.set(id, *value));
@@ -30,6 +33,13 @@ fn patch(kind: Kind) -> Patch {
     for i in 0..SLOTS {
         patch.route(&format!("in{}", i % 4 + 1), &format!("slot{}.k8", i + 1), 0.5).unwrap();
     }
+    patch
+}
+
+/// FOLLOW in every second slot.
+fn half(which: usize) -> Patch {
+    let (mut patch, mut follow) = (patch(Kind::Lfo), patch(Kind::Follow));
+    patch.slots.iter_mut().zip(&mut follow.slots).skip(which).step_by(2).for_each(|(a, b)| std::mem::swap(a, b));
     patch
 }
 
@@ -46,6 +56,9 @@ fn conforms() {
         .also(new(Kind::Lfo))
         .also(new(Kind::Hold))
         .also(new(Kind::Env))
+        // FOLLOW has nothing to say in silence, so half of the slots go on with something else.
+        .also(|| Rack::new(48_000.0, &half(0)))
+        .also(|| Rack::new(48_000.0, &half(1)))
         .ids(include_str!("xmod-ids.txt"))
         .length(24_000, 64);
     // That they work is tested in `other_plugins_reach_knobs_clocks_resets_and_the_matrix`.

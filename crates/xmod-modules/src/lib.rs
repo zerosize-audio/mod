@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod chance;
+mod midi;
 mod module;
 mod param;
 mod patch;
@@ -22,8 +23,12 @@ mod trace;
 #[cfg(test)]
 mod tests;
 
-pub use module::{Input, Kind, OUTPUTS, TICK, bend};
-pub use param::{Param, Span, Table};
+pub use midi::{Controller, MIDI_INS, MIDI_OUTS, NoteOut};
+pub use module::{
+    BANDS, BODIES, Chord, FORMULA_WORDS, Formula, Input, Kind, LENGTHS, Mistake, OUTPUTS, POINTS, Phrase, QUALITIES,
+    TICK, band_hertz, bend, chord_of, curve, orbits, phrases, rows, tape,
+};
+pub use param::{Param, Span, Table, key_name};
 pub use patch::{ALL, INS, KNOBS, MACROS, NotesFrom, Patch, ROUTES, Route, RouteFrom, RouteTo, SLOTS, Slot, Unknown};
 pub use ports::{Dest, Source};
 pub use program::{Idle, Program};

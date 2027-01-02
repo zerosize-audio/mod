@@ -1,6 +1,6 @@
 //! S+H: four random values that are held until the next step.
 
-use super::{Ctx, EVERY_4_BARS, Input, OUTPUTS, Out, Ramp, Reach, Start, Stepper, TICK, depth, offset, phrase};
+use super::{Ctx, EVERY_4_BARS, Input, OUTPUTS, Out, Ramp, Reach, Slide, Start, Stepper, TICK, depth, offset, phrase};
 use crate::{
     chance::random,
     param::{Param, Span, Table},
@@ -38,30 +38,10 @@ pub(super) const fn is_latched(index: usize) -> bool {
 /// How far back to look for the last value that chance let through.
 const FAR: usize = 4096;
 
-/// One output: on its way from the old value to the new one.
-#[derive(Clone, Copy, Default, Debug)]
-struct Held {
-    from: f32,
-    to: f32,
-    start: i64,
-    slew: f64,
-}
-
-impl Held {
-    fn at(&self, frame: i64) -> f32 {
-        let part = (frame - self.start) as f64 / self.slew;
-        if part < 1.0 { self.from + (self.to - self.from) * part.max(0.0) as f32 } else { self.to }
-    }
-
-    fn go(&mut self, to: f32, start: i64, slew: f64) {
-        *self = Self { from: self.at(start), to, start, slew };
-    }
-}
-
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Hold {
     stepper: Stepper,
-    held: [Held; OUTPUTS],
+    held: [Slide; OUTPUTS],
     depth: Ramp,
     offset: Ramp,
 }
