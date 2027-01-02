@@ -93,6 +93,7 @@ A build needs Rust 1.95 and libclang. The interface is documented in the code: `
 - [docs/develop.md](docs/develop.md): how to build, test and change the SDK
 - [docs/plan.md](docs/plan.md): the work, step by step, with a check for each
 - [docs/design.md](docs/design.md): the overall design and the research behind it
+- [docs/plugin.md](docs/plugin.md): the design of XMOD as a plugin of its own, with sequencers and modulators. Not built yet
 - [docs/synths.md](docs/synths.md): what each synth can modulate and publish, and where it hooks in
 
 ## Licence
