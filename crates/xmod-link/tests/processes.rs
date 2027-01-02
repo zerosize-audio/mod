@@ -146,10 +146,10 @@ fn child_with_notes() {
             done += frames;
             // After a stumble of this computer notes stay late, always by the delay that the page shows.
             let delay = u64::from(slot.panel.status().first().map_or(0, |s| s.delay));
-            let sent = heard - delay;
+            let source = heard - delay;
             // Everything that was played, against everything that should have been.
-            let played = slot.synth.heard[before..].iter().map(|(frame, note)| (sent + frame - first, *note));
-            let expected = (sent..sent + frames).filter_map(|f| player::melody(f).map(|n| n.map(|n| (f, n))));
+            let played = slot.synth.heard[before..].iter().map(|(frame, note)| (source + frame - first, *note));
+            let expected = (source..source + frames).filter_map(|f| player::melody(f).map(|n| n.map(|n| (f, n))));
             right = if played.eq(expected.flatten()) { right + 1 } else { 0 };
         }
         for question in questions.try_iter() {
