@@ -89,6 +89,7 @@ A build needs Rust 1.95 and libclang. The interface is documented in the code: `
 - [crates/xmod](crates/xmod): the core crate, with the trait `Modulate`
 - [crates/xmod-link](crates/xmod-link): the shared memory between running synths
 - [crates/xmod-ui](crates/xmod-ui): the XMOD page
+- [crates/xmod-modules](crates/xmod-modules): the modules and the matrix of the XMOD plugin, which is being built ([design](docs/plugin.md))
 - [plugins/zerosize-xmod](plugins/zerosize-xmod): the skill
 - [examples/native](examples/native), [examples/firmware](examples/firmware): two small instruments that use it
 - [spikes/link](spikes/link): the tested spike of the shared-memory link

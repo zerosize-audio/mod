@@ -1704,6 +1704,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "zerosize-xmod-modules"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zerosize-xmod",
+]
+
+[[package]]
 name = "zerosize-xmod-ui"
 version = "0.1.0"
 dependencies = [

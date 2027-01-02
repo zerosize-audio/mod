@@ -1,0 +1,221 @@
+//! Everything that can be set, and what its numbers mean.
+//!
+//! All values are stored from 0 to 1, so that the matrix, RANDOM and the host can treat them alike. A [`Span`] turns
+//! them into what the module works with and what the page shows.
+
+use crate::time::DIVISIONS;
+
+/// What a value from 0 to 1 stands for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Span {
+    /// 0 to this many percent.
+    Percent(f32),
+    /// −1 to 1.
+    Bipolar,
+    /// Turns, up to this many. Shown in degrees.
+    Turns(f32),
+    /// Hertz, from the first to the second, each octave as wide as the others.
+    Hertz(f32, f32),
+    /// Seconds, up to this many. 0 is 0.
+    Seconds(f32),
+    /// An index into [`DIVISIONS`], from slow to fast.
+    Division,
+    /// Whole numbers, with both ends.
+    Whole(i32, i32),
+    /// One of several words.
+    Choice(&'static [&'static str]),
+}
+
+impl Span {
+    /// The number of different values, if it moves in steps.
+    #[must_use]
+    pub const fn steps(self) -> Option<usize> {
+        match self {
+            Self::Division => Some(DIVISIONS.len()),
+            Self::Whole(low, high) => Some((high - low) as usize + 1),
+            Self::Choice(words) => Some(words.len()),
+            _ => None,
+        }
+    }
+
+    /// What `x`, from 0 to 1, stands for. Anything that moves in steps gives the nearest of them; choices and divisions
+    /// give their index.
+    #[must_use]
+    pub fn at(self, x: f32) -> f32 {
+        match self {
+            Self::Percent(most) => x * most / 100.0,
+            Self::Bipolar => 2.0 * x - 1.0,
+            Self::Turns(most) => x * most,
+            Self::Hertz(low, high) => low * (high / low).powf(x),
+            Self::Seconds(most) => most * x * x * x,
+            Self::Whole(low, _) => low as f32 + self.nearest(x),
+            Self::Division | Self::Choice(_) => self.nearest(x),
+        }
+    }
+
+    fn nearest(self, x: f32) -> f32 {
+        self.steps().map_or(x, |n| (x * (n - 1) as f32).round())
+    }
+
+    /// The value from 0 to 1 that stands for `y`: the inverse of [`at`](Self::at).
+    #[must_use]
+    pub fn from(self, y: f32) -> f32 {
+        let last = self.steps().map_or(1.0, |n| (n - 1).max(1) as f32);
+        let x = match self {
+            Self::Percent(most) => y * 100.0 / most,
+            Self::Bipolar => f32::midpoint(y, 1.0),
+            Self::Turns(most) => y / most,
+            Self::Hertz(low, high) => (y / low).ln() / (high / low).ln(),
+            Self::Seconds(most) => (y / most).cbrt(),
+            Self::Whole(low, _) => (y - low as f32) / last,
+            Self::Division | Self::Choice(_) => y / last,
+        };
+        if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// The same value, on the nearest step if it moves in steps. Set nothing but these, as only the step is saved.
+    #[must_use]
+    pub fn snap(self, x: f32) -> f32 {
+        if self.steps().is_some() { self.from(self.at(x)) } else { x.clamp(0.0, 1.0) }
+    }
+
+    /// As the page shows it.
+    #[must_use]
+    pub fn text(self, x: f32) -> String {
+        let y = self.at(x);
+        match self {
+            Self::Percent(_) | Self::Bipolar => format!("{:.0}", (y * 100.0).round() + 0.0),
+            Self::Turns(_) => format!("{:.0}°", y * 360.0),
+            Self::Hertz(..) if y >= 1000.0 => format!("{:.2} KHZ", y / 1000.0),
+            Self::Hertz(..) if y >= 10.0 => format!("{y:.1} HZ"),
+            Self::Hertz(..) => format!("{y:.2} HZ"),
+            Self::Seconds(_) if y >= 1.0 => format!("{y:.2} S"),
+            Self::Seconds(_) if y > 0.0 && y < 0.01 => format!("{:.1} MS", y * 1000.0),
+            Self::Seconds(_) => format!("{:.0} MS", y * 1000.0),
+            Self::Whole(..) => format!("{y:.0}"),
+            Self::Division => DIVISIONS[y as usize].name.to_owned(),
+            Self::Choice(words) => words[y as usize].to_owned(),
+        }
+    }
+}
+
+/// One thing that can be set. Each is also a destination of the matrix.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Param {
+    /// Permanent name: patches store it.
+    pub id: &'static str,
+    /// Name on the page.
+    pub name: &'static str,
+    /// What its values mean.
+    pub span: Span,
+    /// The value of a new module, from 0 to 1.
+    pub start: f32,
+}
+
+impl Param {
+    /// One whose start is given in the numbers of its span.
+    #[must_use]
+    pub const fn new(id: &'static str, name: &'static str, span: Span, start: f32) -> Self {
+        Self { id, name, span, start }
+    }
+}
+
+/// All that a module has: single parameters, and some that every step has.
+#[derive(Clone, Copy, Debug)]
+pub struct Table {
+    /// The eight knobs come first.
+    pub single: &'static [Param],
+    /// What each step has.
+    pub each: &'static [Param],
+    /// How many steps there are.
+    pub times: usize,
+}
+
+impl Table {
+    /// One without steps.
+    #[must_use]
+    pub const fn new(single: &'static [Param]) -> Self {
+        Self { single, each: &[], times: 0 }
+    }
+
+    /// How many values there are.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.single.len() + self.each.len() * self.times
+    }
+
+    /// Whether there is nothing to set.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The parameter at this index, and its step, counted from 0.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<(&'static Param, Option<usize>)> {
+        if let Some(param) = self.single.get(index) {
+            return Some((param, None));
+        }
+        let rest = index - self.single.len();
+        let step = rest.checked_div(self.each.len()).filter(|s| *s < self.times)?;
+        Some((&self.each[rest % self.each.len()], Some(step)))
+    }
+
+    /// The id at this index. Steps count from 1: `n12` is the note of the twelfth.
+    #[must_use]
+    pub fn id(&self, index: usize) -> Option<String> {
+        self.get(index).map(|(param, step)| match step {
+            None => param.id.to_owned(),
+            Some(step) => format!("{}{}", param.id, step + 1),
+        })
+    }
+
+    /// The index of an id.
+    #[must_use]
+    pub fn find(&self, id: &str) -> Option<usize> {
+        if let Some(i) = self.single.iter().position(|p| p.id == id) {
+            return Some(i);
+        }
+        self.each.iter().enumerate().find_map(|(j, param)| {
+            let number = id.strip_prefix(param.id)?;
+            let step: usize = number.parse().ok()?;
+            let plain = !number.starts_with(['0', '+']) && (1..=self.times).contains(&step);
+            plain.then(|| self.single.len() + (step - 1) * self.each.len() + j)
+        })
+    }
+
+    /// The values of a new module.
+    #[must_use]
+    pub fn start(&self) -> Vec<f32> {
+        (0..self.len()).filter_map(|i| self.get(i)).map(|(p, _)| p.span.from(p.start)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spans_go_both_ways() {
+        let spans = [
+            Span::Percent(200.0),
+            Span::Bipolar,
+            Span::Turns(0.5),
+            Span::Hertz(0.01, 5000.0),
+            Span::Seconds(10.0),
+            Span::Division,
+            Span::Whole(-21, 21),
+            Span::Choice(&["A", "B", "C"]),
+            Span::Choice(&["ONLY"]),
+        ];
+        for span in spans {
+            for i in 0..=100 {
+                let y = span.at(i as f32 / 100.0);
+                let again = span.at(span.from(y));
+                assert!((again - y).abs() <= 1e-4 * y.abs().max(1.0), "{span:?}: {y} became {again}");
+                assert_ne!(span.text(i as f32 / 100.0), "");
+            }
+        }
+        assert_eq!(Span::Bipolar.text(0.499), "0", "not -0");
+    }
+}

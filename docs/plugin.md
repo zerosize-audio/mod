@@ -1,6 +1,6 @@
 # XMOD, the plugin: design
 
-Status: agreed, 2027-01-02. The plugin is not built yet. The SDK that it stands on is in [design.md](design.md).
+Status: agreed, 2027-01-02. Its engine is built, with the first four modules, in `crates/xmod-modules`; there is no window yet. The SDK that it stands on is in [design.md](design.md).
 
 **Two things have this name.** *XMOD* here is the plugin. *The XMOD page* is the tab that every synth has; the plugin has it too.
 
@@ -157,7 +157,7 @@ everything else.
 | What | How it moves |
 |---|---|
 | Knobs, macros, swing, density of everything | Smoothly |
-| Choices, such as step length, direction, scale, key | The offset is rounded to the next choice, with some hysteresis so that it does not flutter |
+| Choices, such as step length, direction, scale, key | The offset is rounded to the next choice |
 | Each step's note, velocity, chance, ratchet | Each is a destination of the matrix |
 | Depth of a route | By DEPTH BY |
 | RESET, NEW SEED, RUN | Trigger when the value rises past a half |
@@ -196,8 +196,13 @@ finished plan, as in the SDK.
   one phrase, when the song jumps. TURING needs none of this: the lap in which a bit last changed follows from the hash.
 - CHAOS uses only additions, multiplications, divisions and roots, in fixed steps, and a sine of its own. The smallest difference in rounding would grow until
   a Mac and a PC play something else.
-- **The limit:** a free LFO whose rate is modulated depends on its past. So do FOLLOW, what is played live, `slew` and `delay` in a formula,
-  and CHAOS, MELODY or DRIFT while something moves their knobs. ECHO knows nothing from before a jump. Synced modules line up again at each reset.
+- **Envelopes hear their gate again.** After a jump, the song is played silently from a little earlier, with only those modules that matter for it.
+  This may take about a millisecond, since it has to fit into one block. In tests with up to 16 modules that all move each other, half
+  of all jumps took 0.8 ms or less. When it is not enough, the values are a little off until the next step or gate.
+- **The limit:** a free LFO whose rate is modulated depends on its past. So do an envelope in a loop, a pattern whose clock or reset comes from another
+  slot, chance that is itself modulated, everything in a loop of the matrix, FOLLOW, what is played live, `slew` and `delay` in a formula,
+  and CHAOS, MELODY or DRIFT while something moves their knobs. ECHO knows nothing from before a jump. Synced LFOs always lie on the beat.
+- **What comes from outside** counts from the next tick on, at most 0.3 ms later. Keys are exactly one tick late, each by the same time.
 
 **When the song stands,** RUN lets everything go on with a clock of its own, for playing live.
 
@@ -285,7 +290,7 @@ because hosts read them only once. The value shown has the module's own unit.
 | # | Work | Done when |
 |---|---|---|
 | 1 | SDK: names and notes. Done | Two processes: one plays the other's notes at the exact frame, for random blocks. Killing the source leaves no note hanging |
-| 2 | Clock, slots, matrix; LFO, ENV, S+H, STEPS | The same output to the last bit for any block size and after any jump. No allocation. Conformance passes |
+| 2 | Clock, slots, matrix; LFO, ENV, S+H, STEPS. Done | The same output to the last bit for any block size and after any jump. No allocation. Conformance passes |
 | 3 | Plugin with HOME, MODULE, MATRIX, XMOD | It moves and plays a Heliosyn in a test host |
 | 4 | The other 15 modules, MIDI page, MIDI learn | Each has a test of its own and a display |
 | 5 | `Engine::notes` in every synth | The synth's tests play a note that came through XMOD |
@@ -300,7 +305,7 @@ because hosts read them only once. The value shown has the module's own unit.
 | Loops through other plugins (a VXT LFO moves XMOD, which moves VXT) are a buffer late | As for every loop. The page shows it, and the matrix avoids it for everything inside |
 | Live playing through XMOD into a synth is a buffer and 4 ms late | Shown in the guide. The song is on time, and so are notes that do not go through XMOD |
 | 16 slots and 8 knobs look like a lot | Empty slots stay quiet on the page, and PATCHES has small patches to start from |
-| CPU | Small by design, but not measured. Step 2 measures a full patch |
+| CPU | Measured with the first four modules at 48 kHz: 16 of them take about 1 % of a core, or 2 % when they all move each other. 16 LFOs at audio rate take 22 % |
 
 ## 12. Decided
 

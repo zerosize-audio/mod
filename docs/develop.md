@@ -30,6 +30,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 | `xmod-link/tests/full-disk.sh` | A full disk costs the connection, not the host. Linux only, needs the right to mount |
 | `xmod-link/tests/sandbox-macos.sh` | The same in macOS App Sandboxes. CI only |
 | `xmod-link/src/fuzz.rs` | A neighbour that writes nonsense into its memory does no harm |
+| `xmod-modules/src/tests.rs` | What each module of the plugin plays. The same to the last bit for random patches, blocks and jumps; notes that always end; saving. Two more, which are ignored, look at many more patches and measure the speed |
+| `xmod-modules/tests/engine.rs` | Racks in the SDK's engine move and play each other, and allocate nothing |
+| `xmod-modules/tests/conformance.rs` | The plugin conforms like any synth |
 | `xmod-ui/tests/page.rs` | The page used with a mouse and a keyboard; its colours; one to ten synths |
 
 **The fuzz test and the random one in `processes.rs`** run for 4 seconds, and for 20 in CI, each time with another seed. After a
