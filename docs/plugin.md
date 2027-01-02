@@ -1,6 +1,6 @@
 # XMOD, the plugin: design
 
-Status: proposal, 2027-01-02. Nothing of it is built. The SDK that it stands on is in [design.md](design.md).
+Status: agreed, 2027-01-02. The plugin is not built yet. The SDK that it stands on is in [design.md](design.md).
 
 **Two things have this name.** *XMOD* here is the plugin. *The XMOD page* is the tab that every synth has; the plugin has it too.
 
@@ -8,7 +8,7 @@ Status: proposal, 2027-01-02. Nothing of it is built. The SDK that it stands on 
 
 XMOD is the modulation centre of the studio: a plugin that makes no sound of its own, but moves and plays all the others.
 
-- **16 slots, each with a module of your choice:** LFOs, envelopes, drawn curves, random sources, step and Euclidean sequencers,
+- **16 slots, all alike. Any module goes into any slot, as often as you like:** LFOs, envelopes, drawn curves, random sources, step and Euclidean sequencers,
   melody generators, arpeggiator, MIDI, maths.
 - **Everything inside can be modulated** by anything inside, in its own matrix, without the delay that routes between
   plugins have.
@@ -19,7 +19,7 @@ XMOD is the modulation centre of the studio: a plugin that makes no sound of its
 
 ![HOME](plugin-home.png)
 
-*The pictures of HOME, MODULE, MATRIX and NOTES are mockups, drawn with the real kit. The one of the XMOD page is the SDK's own page with an
+*The pictures of HOME, MODULE, MATRIX and MIDI are mockups, drawn with the real kit. The one of the XMOD page is the SDK's own page with an
 invented patch.*
 
 ## 2. Pages
@@ -29,7 +29,7 @@ invented patch.*
 | **HOME** | All 16 slots, live. Macros, RANDOM, seed, key, scale, swing |
 | **MODULE** | One slot: its display, 8 knobs, what goes in, what goes out |
 | **MATRIX** | Routes inside the plugin |
-| **NOTES** | Where notes go, MIDI in, the scale |
+| **MIDI** | MIDI in, where notes go, the scale |
 | **XMOD** | Routes between plugins, from the SDK |
 | **PATCHES** | Banks, as in the synths |
 | **SETUP** | Window, skin, MIDI channels |
@@ -59,9 +59,9 @@ under it says by what.
 It looks and works like the XMOD page, one level further in: slots instead of synths. **DEPTH BY** lets a second source set the
 depth of a route, so a macro can fade in an LFO. The row FROM XMOD shows what other plugins move; it is edited on the XMOD page.
 
-### NOTES
+### MIDI
 
-![NOTES](plugin-notes.png)
+![MIDI](plugin-midi.png)
 
 ### The XMOD page
 
@@ -72,7 +72,11 @@ a small addition to the SDK (section 6).
 
 ## 3. Modules
 
-Twelve to begin with. Each row lists the eight knobs, then the outputs.
+**No slot is meant for a certain module.** All 16 start empty, and + MODULE offers every type in each of them: 16 LFOs are as
+good as one of each. A module can be replaced, copied, moved to another slot or removed at any time. What the pictures show is
+one patch.
+
+These are the twelve types of the first version. Each row lists the eight knobs, then the outputs.
 
 | Module | Knobs | Outputs |
 |---|---|---|
@@ -175,7 +179,7 @@ Nothing has been released with the SDK yet, so this is the cheapest moment to ad
    stands for 128 frames and has room for 32 events of four numbers (frame, key, channel, velocity). A receiver asks for them
    before it renders (`Engine::notes`) and treats them as if the host had sent them. If the source is muted, late or gone, it
    releases what that route holds.
-   - Each synth has to add that call. One without it shows NEEDS UPDATE on the NOTES page.
+   - Each synth has to add that call. One without it shows NEEDS UPDATE on the MIDI page.
    - I have read the code for this, not tried it. It is the first thing to build.
 3. **Words.** THIS SYNTH on the page should be THIS PLUGIN. Array is not a synth either.
 
@@ -227,7 +231,7 @@ because hosts read them only once. The value shown has the module's own unit.
 | 1 | SDK: names and notes | Two processes: one plays the other's notes at the exact frame, for random blocks. Killing the source leaves no note hanging |
 | 2 | Clock, slots, matrix; LFO, ENV, S+H, STEPS | The same output to the last bit for any block size and after any jump. No allocation. Conformance passes |
 | 3 | Plugin with HOME, MODULE, MATRIX, XMOD | It moves and plays a Heliosyn in a test host |
-| 4 | The other eight modules, NOTES, MIDI learn | Each has a test of its own and a display |
+| 4 | The other eight modules, MIDI page, MIDI learn | Each has a test of its own and a display |
 | 5 | `Engine::notes` in every synth | The synth's tests play a note that came through XMOD |
 | 6 | RANDOM, seeds, patches, SETUP, guide | 32 patches worth keeping |
 | 7 | More modules, scenes to morph between, voices | After the first release |
@@ -239,13 +243,15 @@ because hosts read them only once. The value shown has the module's own unit.
 | A host stops a silent plugin | Always ask to be kept alive. If it happens all the same, the page shows STOPPED, as for any source |
 | Loops through other plugins (a VXT LFO moves XMOD, which moves VXT) are a buffer late | As for every loop. The page shows it, and the matrix avoids it for everything inside |
 | Live playing through XMOD into a synth is a buffer and 4 ms late | Shown in the guide. The song is on time, and so are notes that do not go through XMOD |
-| 16 slots and 8 knobs look like a lot | HOME starts with one patch that already moves something, not with 16 empty boxes |
+| 16 slots and 8 knobs look like a lot | Empty slots stay quiet on the page, and PATCHES has small patches to start from |
 | CPU | Small by design, but not measured. Step 2 measures a full patch |
 
-## 12. To decide
+## 12. Decided
 
-| Question | Proposal |
+Settled on 2027-01-02.
+
+| Question | Decision |
 |---|---|
-| Do notes through XMOD go into the joint release? | **Yes.** Every synth is being touched for it anyway; afterwards it is another round of updates for all |
-| Does the plugin itself go into the joint release? | **No.** The release should not wait for it. It follows as soon as it is good |
-| 16 slots with one module each, or a free canvas with cables? | **Slots.** Fixed ids for projects and hosts, and the same look as the other plugins |
+| Do notes through XMOD go into the joint release? | **Yes.** Every synth is being touched for it anyway; afterwards it would be another round of updates for all |
+| Does the plugin itself go into the joint release? | **No.** It follows when it is ready |
+| Slots, or a free canvas with cables? | **Slots, freely filled:** any module in any slot |
