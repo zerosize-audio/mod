@@ -66,9 +66,10 @@ cargo run --example window
 
 | Tests | What they show |
 |---|---|
-| `tests/host.rs` | Loaded as a CLAP plugin: ports, keys, patterns, saved and broken projects |
+| `tests/host.rs` | Loaded as a CLAP plugin: ports, keys, patterns, notes to the host, controllers, the sidechain, saved and broken projects |
 | `tests/xmod.rs` | It moves and plays another synth, and a project brings the routes back |
-| `tests/editor.rs` | The pages used with mouse and keyboard; random clicks; the arc of a knob lies on its ring |
+| `tests/outputs.rs` | The MIDI page sends notes to another plugin, changes them on their way and takes them back |
+| `tests/editor.rs` | Every page and every module used with mouse and keyboard; random clicks; the arc of a knob lies on its ring |
 | `tests/realtime.rs` | Playing allocates nothing while the patch changes |
 
 The last two commands draw the pages to files, and open the editor in a window of its own.

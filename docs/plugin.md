@@ -19,8 +19,8 @@ XMOD is the modulation centre of the studio: a plugin that makes no sound of its
 
 ![HOME](plugin-home.png)
 
-*The pictures of HOME, MODULE, MATRIX and MIDI are mockups, drawn with the real kit. The one of the XMOD page is the SDK's own page with an
-invented patch.*
+*The pictures show the plugin as it is, except the one of the XMOD page, which is the SDK's own page with an invented patch. RANDOM, PATCHES and SETUP are
+not built yet (step 6).*
 
 ## 2. Pages
 
@@ -62,6 +62,11 @@ depth of a route, so a macro can fade in an LFO. The row FROM XMOD shows what ot
 ### MIDI
 
 ![MIDI](plugin-midi.png)
+
+- **NOTES OUT:** each row sends the notes of one module to the host or to another Zerosize plugin. A click on its state mutes it. Rows to the host are saved
+  in the patch, rows to other plugins in the project.
+- **MIDI IN:** up to eight controllers can move things. Click a tile and move something on the keyboard; it is then a source in MATRIX, in the row MIDI.
+- **SCALE:** fixed, or as the keys or the CHORDS module say.
 
 ### The XMOD page
 
@@ -130,7 +135,7 @@ hold in each of them:
 | [LFO](plugin-editor-lfo.png) | All four outputs over two cycles. A handle for skew and depth | SHAPE slides through five shapes |
 | [ENV](plugin-editor-env.png) | Stages with handles, rings that bend them, and the same envelope for soft notes | TRIGGER, LOOP |
 | [CURVE](plugin-editor-curve.png) | Points on a grid of beats, rings that bend, the mirrored output | POINTS, DRAW, STEPS, LINE |
-| [FOLLOW](plugin-editor-follow.png) | Input and level, the threshold, gates and onsets, and the band that is listened to | LEARN LEVEL, LISTEN |
+| [FOLLOW](plugin-editor-follow.png) | Input and level, the threshold, gates and onsets, and the band that is listened to | LEARN LEVEL |
 | [S+H](plugin-editor-sh.png) | A lane for each output, marks where chance kept the old value, and how likely each value is | TO STEPS |
 | [DRIFT](plugin-editor-drift.png) | Four paths over the phrase; A against B and C against D as fields | TO CURVE |
 | [STEPS](plugin-editor-steps.png) | Notes of the scale, velocity, chance and ratchet for each step | RECORD, four pages of 16 |
@@ -139,12 +144,12 @@ hold in each of them:
 | [MELODY](plugin-editor-melody.png) | Four phrases and their form; frames mark the notes that EVOLVE has changed | Which notes and lengths it prefers. KEEP, TO STEPS |
 | [KEYS](plugin-editor-keys.png) | The last beats above the keys they were played on, the range, the velocity curve, the controllers | LEARN RANGE |
 | [MATH](plugin-editor-math.png) | Four sources on the left, four results on the right | The sources are chosen here |
-| [CHAOS](plugin-editor-chaos.png) | The orbits with what comes next, and the four outputs over the phrase | The bodies can be dragged to another start. NEW START, TO CURVE |
-| [TURING](plugin-editor-turing.png) | The tape, its last laps, and the melody it makes | Click a bit to turn it. HOLD, NEW TAPE, TO STEPS |
-| [CELLS](plugin-editor-cells.png) | The rows of the phrase, those to come in grey, and the notes that sound | The first row is drawn. The rule is clicked together |
-| [CHORDS](plugin-editor-chords.png) | The progression and how its voices move | Chords of the scale to put in, or any that is played |
+| [CHAOS](plugin-editor-chaos.png) | The orbits with what comes next, and the four outputs over the phrase | The bodies can be dragged to another start. TO CURVE |
+| [TURING](plugin-editor-turing.png) | The tape, its last laps, and the melody it makes | Click a bit to turn it. HOLD, TO STEPS |
+| [CELLS](plugin-editor-cells.png) | The rows of the phrase, those to come in grey, and the notes that sound | The first row is drawn. The rule is clicked together. TO STEPS |
+| [CHORDS](plugin-editor-chords.png) | The progression and how its voices move | Chords of the scale to put in, or any that is played with RECORD |
 | [ECHO](plugin-editor-echo.png) | Notes with their repeats, the value with its copies | CLEAR |
-| [DIVIDE](plugin-editor-divide.png) | The clock and four lanes under it | Width of each gate, JOINED WITH |
+| [DIVIDE](plugin-editor-divide.png) | The clock and four lanes under it | Width of each gate, JOINED WITH, RESTART |
 | [FORMULA](plugin-editor-formula.png) | Four formulas, each with its curve | EXAMPLES, RENAME KNOBS |
 
 What an editor has beyond the knobs (steps, points, ring lengths, preferences, bits, chords) is saved in the patch and is a destination of the matrix, like
@@ -292,7 +297,7 @@ because hosts read them only once. The value shown has the module's own unit.
 | 1 | SDK: names and notes. Done | Two processes: one plays the other's notes at the exact frame, for random blocks. Killing the source leaves no note hanging |
 | 2 | Clock, slots, matrix; LFO, ENV, S+H, STEPS. Done | The same output to the last bit for any block size and after any jump. No allocation. Conformance passes |
 | 3 | Plugin with HOME, MODULE, MATRIX, XMOD. Done | It moves and plays a Heliosyn in a test host |
-| 4 | The other 15 modules, MIDI page, MIDI learn | Each has a test of its own and a display |
+| 4 | The other 15 modules, MIDI page, MIDI learn. Done | Each has a test of its own and a display |
 | 5 | `Engine::notes` in every synth | The synth's tests play a note that came through XMOD |
 | 6 | RANDOM, seeds, patches, SETUP, guide | 32 patches worth keeping |
 | 7 | Scenes to morph between, voices | After the first release |
