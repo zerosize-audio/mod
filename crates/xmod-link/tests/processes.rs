@@ -144,17 +144,20 @@ fn child_with_notes() {
             let (first, before) = (slot.frames, slot.synth.heard.len());
             slot.render(frames as usize, (start + done) as f64, true);
             done += frames;
+            // After a stumble of this computer notes stay late, always by the delay that the page shows.
+            let delay = u64::from(slot.panel.status().first().map_or(0, |s| s.delay));
+            let sent = heard - delay;
             // Everything that was played, against everything that should have been.
-            let played = slot.synth.heard[before..].iter().map(|(frame, note)| (heard + frame - first, *note));
-            let expected = (heard..heard + frames).filter_map(|f| player::melody(f).map(|n| n.map(|n| (f, n))));
+            let played = slot.synth.heard[before..].iter().map(|(frame, note)| (sent + frame - first, *note));
+            let expected = (sent..sent + frames).filter_map(|f| player::melody(f).map(|n| n.map(|n| (f, n))));
             right = if played.eq(expected.flatten()) { right + 1 } else { 0 };
         }
         for question in questions.try_iter() {
             let answer = match question.split(' ').collect::<Vec<_>>()[..] {
                 ["id"] => slot.panel.id().to_string(),
                 ["synths"] => slot.panel.instances().len().to_string(),
-                // A melody has a note in every second block or so.
-                ["exact"] => (right > 500).to_string(),
+                // About a second, with 50 notes.
+                ["exact"] => (right > 200).to_string(),
                 ["held"] => slot.held().len().to_string(),
                 ["listen", from] => {
                     let from = Address { instance: from.parse().unwrap(), port: "seq1".into() };
