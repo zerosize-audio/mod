@@ -77,3 +77,65 @@ jobs:
       - run: cargo doc --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+
+  # XMOD, the plugin. It is a workspace of its own.
+  plugin:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-universal, os: macos-latest, bundle: bundle-universal }
+          # Static C runtime, so that the plugin needs no Visual C++ redistributable.
+          - { name: windows-x86_64, os: windows-latest, bundle: bundle, rustflags: -C target-feature=+crt-static }
+          # The older Ubuntu, so that the plugin loads on more systems.
+          - { name: linux-x86_64, os: ubuntu-22.04, bundle: bundle }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates/xmod-plugin
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      # Pinned: a new Rust brings new lints, and warnings are errors.
+      RUST: 1.100.1
+    steps:
+      - uses: actions/checkout@v5
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libgl-dev libx11-xcb-dev libxcb1-dev libxcb-dri2-0-dev libxcb-icccm4-dev libxcb-shape0-dev
+          libxcb-xfixes0-dev libxcursor-dev libxkbcommon-x11-dev libwayland-dev libclang-dev
+      - run: rustup toolchain install "$RUST" --profile minimal -c rustfmt -c clippy && rustup default "$RUST"
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+          workspaces: crates/xmod-plugin
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Not --release: debug builds abort when the audio thread allocates.
+      - run: cargo test --workspace --locked --no-fail-fast
+      - name: Check that the editor keeps drawing
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: cargo run --locked --example window -- check
+      - name: Check that the editor opens before macOS 14
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: cargo run --locked --example window -- check-old
+      - run: cargo xtask ${{ matrix.bundle }} xmod --release --locked
+      - name: Load the plugin
+        run: python3 ci/load_bundles.py target/bundled
+      - name: Check the Audio Unit
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: ci/check_au.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xmod-${{ matrix.name }}
+          path: crates/xmod-plugin/target/bundled
+          if-no-files-found: error

@@ -1,6 +1,6 @@
 # XMOD, the plugin: design
 
-Status: agreed, 2027-01-02. Its engine is built, with the first four modules, in `crates/xmod-modules`; there is no window yet. The SDK that it stands on is in [design.md](design.md).
+Status: agreed, 2027-01-02. Steps 1 to 3 of section 10 are built: the plugin has HOME, MODULE, MATRIX and XMOD, with the modules LFO, ENV, S+H and STEPS. The SDK that it stands on is in [design.md](design.md).
 
 **Two things have this name.** *XMOD* here is the plugin. *The XMOD page* is the tab that every synth has; the plugin has it too.
 
@@ -283,7 +283,7 @@ because hosts read them only once. The value shown has the module's own unit.
 - **This repository was not meant to ship a plugin.** It now needs bundles and a release in CI, and an entry in the manager's catalog.
   The plugin has its own version, so that a release of it is not one of the SDK.
 - **The synths build from this repository's `main`.** A test builds one of them against each change, to be sure that the plugin's
-  dependencies do not get in their way. The CI job with Rust 1.95 leaves the plugin out.
+  dependencies do not get in their way. For the same reason `crates/xmod-plugin` is a workspace of its own, and needs Rust 1.97.
 
 ## 10. Steps
 
@@ -291,7 +291,7 @@ because hosts read them only once. The value shown has the module's own unit.
 |---|---|---|
 | 1 | SDK: names and notes. Done | Two processes: one plays the other's notes at the exact frame, for random blocks. Killing the source leaves no note hanging |
 | 2 | Clock, slots, matrix; LFO, ENV, S+H, STEPS. Done | The same output to the last bit for any block size and after any jump. No allocation. Conformance passes |
-| 3 | Plugin with HOME, MODULE, MATRIX, XMOD | It moves and plays a Heliosyn in a test host |
+| 3 | Plugin with HOME, MODULE, MATRIX, XMOD. Done | It moves and plays a Heliosyn in a test host |
 | 4 | The other 15 modules, MIDI page, MIDI learn | Each has a test of its own and a display |
 | 5 | `Engine::notes` in every synth | The synth's tests play a note that came through XMOD |
 | 6 | RANDOM, seeds, patches, SETUP, guide | 32 patches worth keeping |

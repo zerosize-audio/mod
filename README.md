@@ -89,14 +89,15 @@ A build needs Rust 1.95 and libclang. The interface is documented in the code: `
 - [crates/xmod](crates/xmod): the core crate, with the trait `Modulate`
 - [crates/xmod-link](crates/xmod-link): the shared memory between running synths
 - [crates/xmod-ui](crates/xmod-ui): the XMOD page
-- [crates/xmod-modules](crates/xmod-modules): the modules and the matrix of the XMOD plugin, which is being built ([design](docs/plugin.md))
+- [crates/xmod-modules](crates/xmod-modules): the modules and the matrix of the XMOD plugin
+- [crates/xmod-plugin](crates/xmod-plugin): the plugin itself, which is being built ([design](docs/plugin.md))
 - [plugins/zerosize-xmod](plugins/zerosize-xmod): the skill
 - [examples/native](examples/native), [examples/firmware](examples/firmware): two small instruments that use it
 - [spikes/link](spikes/link): the tested spike of the shared-memory link
 - [docs/develop.md](docs/develop.md): how to build, test and change the SDK
 - [docs/plan.md](docs/plan.md): the work, step by step, with a check for each
 - [docs/design.md](docs/design.md): the overall design and the research behind it
-- [docs/plugin.md](docs/plugin.md): the design of XMOD as a plugin of its own, with sequencers and modulators. Not built yet
+- [docs/plugin.md](docs/plugin.md): the design of XMOD as a plugin of its own, with sequencers and modulators. Partly built
 - [docs/synths.md](docs/synths.md): what each synth can modulate and publish, and where it hooks in
 
 ## Licence

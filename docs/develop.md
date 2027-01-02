@@ -52,6 +52,27 @@ cargo run -p zerosize-xmod-ui --example snapshot -- target/snapshots
 **Real plugins,** two in one song: `tools/measure.py` shows how late a route arrives, and whether a synth without routes still
 sounds as before. It needs CLAP builds and the synths' own system files.
 
+## The plugin
+
+`crates/xmod-plugin` is a workspace of its own, so these run inside that folder. Linux needs the packages that CI installs.
+
+```sh
+cargo test
+cargo clippy --workspace --all-targets -- -D warnings
+cargo xtask bundle xmod --release
+cargo run --example snapshot -- target/snapshots 2
+cargo run --example window
+```
+
+| Tests | What they show |
+|---|---|
+| `tests/host.rs` | Loaded as a CLAP plugin: ports, keys, patterns, saved and broken projects |
+| `tests/xmod.rs` | It moves and plays another synth, and a project brings the routes back |
+| `tests/editor.rs` | The pages used with mouse and keyboard; random clicks; the arc of a knob lies on its ring |
+| `tests/realtime.rs` | Playing allocates nothing while the patch changes |
+
+The last two commands draw the pages to files, and open the editor in a window of its own.
+
 ## Changing what is in shared memory
 
 Synths are released at different times, so an old one and a new one often run together.
