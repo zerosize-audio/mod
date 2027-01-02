@@ -9,7 +9,7 @@ Status: agreed, 2027-01-02. The plugin is not built yet. The SDK that it stands 
 XMOD is the modulation centre of the studio: a plugin that makes no sound of its own, but moves and plays all the others.
 
 - **16 slots, all alike. Any module goes into any slot, as often as you like:** LFOs, envelopes, drawn curves, random sources, step and Euclidean sequencers,
-  melody generators, arpeggiator, MIDI, maths.
+  melody generators, chaos, chords, echoes, arpeggiator, MIDI, maths and formulas.
 - **Everything inside can be modulated** by anything inside, in its own matrix, without the delay that routes between
   plugins have.
 - **The XMOD page** connects all of it to every other Zerosize plugin, in both directions.
@@ -76,7 +76,7 @@ a small addition to the SDK (section 6).
 good as one of each. A module can be replaced, copied, moved to another slot or removed at any time. What the pictures show is
 one patch.
 
-These are the twelve types of the first version. Each row lists the eight knobs, then the outputs.
+These are the 19 types of the first version. Each row lists the eight knobs, then the outputs.
 
 | Module | Knobs | Outputs |
 |---|---|---|
@@ -92,11 +92,28 @@ These are the twelve types of the first version. Each row lists the eight knobs,
 | **MELODY** | Density, range, centre, leaps, repeats, rests, evolve, accent | Pitch, velocity, gate, phrase, **notes** |
 | **KEYS** | Low key, high key, bend range, velocity curve, glide, CC smooth, depth, offset | Pitch, velocity, gate, pressure or a CC, **notes** |
 | **MATH** | Level 1–4, threshold, slew, steps, offset | Sum, product, highest, comparison |
+| **CHAOS** | Rate, chaos, balance, spin, pull, smooth, depth, offset | The three bodies, and a trigger when two come close |
+| **TURING** | Length, change, range, centre, density, gate, slew, accent | Pitch, velocity, gate, bits, **notes** |
+| **CELLS** | Rule, width, fill, mutate, voices, range, gate, accent | Share alive, share born, gate, middle cell, **notes** |
+| **CHORDS** | Size, spread, inversion, colour, bass, strum, gate, loose | Root, top, gate, change, **notes** |
+| **ECHO** | Time, repeats, fade, transpose, chance, swing, smooth, speed up | The value once, twice and three times later, all together, **notes** |
+| **DIVIDE** | Divide 1–4, shift 1–4 | Four gates |
+| **FORMULA** | K1–K8, with names of your own | One formula each |
 
 - **STEPS** has up to 64 steps, each with note, velocity, chance and ratchet. RECORD takes them from the keys.
 - **MELODY** is the generator: it walks through the scale in phrases that return and change slowly. EVOLVE says how much of a phrase
   is new each time. Its best bars can be **captured into STEPS** and edited there.
 - **FOLLOW** listens to the plugin's sidechain, or to the audio of any synth through XMOD.
+- **CHAOS** computes a system that never repeats: THREE BODY (three stars that attract each other), DOUBLE PENDULUM, LORENZ or RÖSSLER.
+  The knobs mean the same in all of them: CHAOS goes from nearly regular to wild, PULL keeps everything near the centre, so that no body ever
+  flies away.
+- **TURING** is a loop of bits that changes a little each time round. CHANGE at 0 repeats it for ever, at 100 nothing stays.
+- **CELLS** lets a row of cells grow into the next by a simple rule. A row is a step, a live cell a note of the scale.
+- **CHORDS** plays a progression, or turns each note that comes in into a chord. Each voice goes to the nearest note of the next chord.
+- **ECHO** repeats values and notes, each time quieter and transposed within the scale.
+- **DIVIDE** makes slower and faster clocks. Two of them can be joined (AND, OR, XOR).
+- **FORMULA** is for what no other module does. A formula with a mistake says so, and the last good one goes on. Array has an interpreter like this; here
+  it also gets comparisons and time.
 - **LFO** reaches audio rate. Each slot also offers its output A to other plugins as audio, for FM and AM.
 
 ### The editors
@@ -122,12 +139,16 @@ hold in each of them:
 | [MELODY](plugin-editor-melody.png) | Four phrases and their form; frames mark the notes that EVOLVE has changed | Which notes and lengths it prefers. KEEP, TO STEPS |
 | [KEYS](plugin-editor-keys.png) | The last beats above the keys they were played on, the range, the velocity curve, the controllers | LEARN RANGE |
 | [MATH](plugin-editor-math.png) | Four sources on the left, four results on the right | The sources are chosen here |
+| [CHAOS](plugin-editor-chaos.png) | The orbits with what comes next, and the four outputs over the phrase | The bodies can be dragged to another start. NEW START, TO CURVE |
+| [TURING](plugin-editor-turing.png) | The tape, its last laps, and the melody it makes | Click a bit to turn it. HOLD, NEW TAPE, TO STEPS |
+| [CELLS](plugin-editor-cells.png) | The rows of the phrase, those to come in grey, and the notes that sound | The first row is drawn. The rule is clicked together |
+| [CHORDS](plugin-editor-chords.png) | The progression and how its voices move | Chords of the scale to put in, or any that is played |
+| [ECHO](plugin-editor-echo.png) | Notes with their repeats, the value with its copies | CLEAR |
+| [DIVIDE](plugin-editor-divide.png) | The clock and four lanes under it | Width of each gate, JOINED WITH |
+| [FORMULA](plugin-editor-formula.png) | Four formulas, each with its curve | EXAMPLES, RENAME KNOBS |
 
-What an editor has beyond the knobs (steps, points, ring lengths, preferences) is saved in the patch and is a destination of the matrix, like
+What an editor has beyond the knobs (steps, points, ring lengths, preferences, bits, chords) is saved in the patch and is a destination of the matrix, like
 everything else.
-
-**Later:** TURING (shift register), CHAOS, CELLS (cellular automaton), MARKOV (learns from what you play), CHORDS, ECHO (delays values and
-notes), DIVIDE (clock divider), FORMULA (array has an interpreter for these).
 
 ## 4. Everything can be modulated
 
@@ -141,7 +162,7 @@ notes), DIVIDE (clock divider), FORMULA (array has an interpreter for these).
 | Depth of a route | By DEPTH BY |
 | RESET, NEW SEED, RUN | Trigger when the value rises past a half |
 
-**The exceptions:** the type of a slot, where a route starts and ends, and names. They are not amounts, and changing them while
+**The exceptions:** the type of a slot, where a route starts and ends, the text of a formula, and names. They are not amounts, and changing them while
 the song plays would rebuild the patch.
 
 **From other plugins** the eight knobs, clock/gate and reset of every slot can be reached directly, 160 destinations. There are four more, **IN 1–4**,
@@ -171,10 +192,12 @@ finished plan, as in the SDK.
 - A random value is a hash of seed, slot, output and step number. Nothing is drawn from a running generator.
 - Jumping into bar 33 gives what bar 33 always gives. Bounces are like the song, and loops repeat.
 - **NEW SEED EVERY 8 BARS** puts the number of the section into the hash: endless variation, still repeatable.
-- Modules with a memory (DRIFT, MELODY) start from a hash at the beginning of each phrase and are computed from there, at most
-  one phrase, when the song jumps.
-- **The limit:** a free LFO whose rate is modulated depends on its past. So do FOLLOW and what is played live. Synced modules line
-  up again at each reset.
+- Modules with a memory (DRIFT, MELODY, CHAOS, CELLS) start from a hash at the beginning of each phrase and are computed from there, at most
+  one phrase, when the song jumps. TURING needs none of this: the lap in which a bit last changed follows from the hash.
+- CHAOS uses only additions, multiplications, divisions and roots, in fixed steps, and a sine of its own. The smallest difference in rounding would grow until
+  a Mac and a PC play something else.
+- **The limit:** a free LFO whose rate is modulated depends on its past. So do FOLLOW, what is played live, `slew` and `delay` in a formula,
+  and CHAOS, MELODY or DRIFT while something moves their knobs. ECHO knows nothing from before a jump. Synced modules line up again at each reset.
 
 **When the song stands,** RUN lets everything go on with a clock of its own, for playing live.
 
@@ -266,10 +289,10 @@ because hosts read them only once. The value shown has the module's own unit.
 | 1 | SDK: names and notes | Two processes: one plays the other's notes at the exact frame, for random blocks. Killing the source leaves no note hanging |
 | 2 | Clock, slots, matrix; LFO, ENV, S+H, STEPS | The same output to the last bit for any block size and after any jump. No allocation. Conformance passes |
 | 3 | Plugin with HOME, MODULE, MATRIX, XMOD | It moves and plays a Heliosyn in a test host |
-| 4 | The other eight modules, MIDI page, MIDI learn | Each has a test of its own and a display |
+| 4 | The other 15 modules, MIDI page, MIDI learn | Each has a test of its own and a display |
 | 5 | `Engine::notes` in every synth | The synth's tests play a note that came through XMOD |
 | 6 | RANDOM, seeds, patches, SETUP, guide | 32 patches worth keeping |
-| 7 | More modules, scenes to morph between, voices | After the first release |
+| 7 | Scenes to morph between, voices | After the first release |
 
 ## 11. Risks
 
@@ -290,3 +313,4 @@ Settled on 2027-01-02.
 | Do notes through XMOD go into the joint release? | **Yes.** Every synth is being touched for it anyway; afterwards it would be another round of updates for all |
 | Does the plugin itself go into the joint release? | **No.** It follows when it is ready |
 | Slots, or a free canvas with cables? | **Slots, freely filled:** any module in any slot |
+| Which modules are in the first version? | **All 19.** MARKOV, which would have learned from what is played, is dropped |
