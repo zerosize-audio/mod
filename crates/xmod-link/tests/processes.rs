@@ -2,6 +2,8 @@
 
 #[path = "../../xmod/tests/common/mod.rs"]
 mod common;
+#[path = "../../xmod/tests/common/player.rs"]
+mod player;
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -117,6 +119,55 @@ fn answer(slot: &mut Slot, question: &str) -> String {
     }
 }
 
+/// Runs in the other process: plays a melody, or listens to one, in blocks of any size.
+#[test]
+#[ignore = "started by the other tests"]
+fn child_with_notes() {
+    let Some(folder) = std::env::var_os("XMOD_FOLDER") else { return };
+    let studio = zerosize_xmod_link::studio_in(folder.as_ref());
+    let score = if std::env::var_os("XMOD_PLAYS").is_some() { player::melody } else { player::silence };
+    let mut slot = player::Slot::new(&studio, FORMAT, score).waiting();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let (start, started) = (now.as_millis() as u64 * 48, Instant::now());
+    let (send, questions) = channel();
+    std::thread::spawn(move || {
+        std::io::stdin().lines().map_while(Result::ok).try_for_each(|line| send.send(line)).ok();
+        std::process::exit(0);
+    });
+    println!("\n> ready");
+    let (mut random, mut done, mut right) = (Random(start | 1), 0, 0);
+    loop {
+        while started.elapsed().as_secs_f64() * 48_000.0 > done as f64 {
+            let frames = 1 + random.below(512);
+            let heard = start + done - u64::from(slot.wait.frames());
+            slot.synth.frame = heard;
+            let (first, before) = (slot.frames, slot.synth.heard.len());
+            slot.render(frames as usize, (start + done) as f64, true);
+            done += frames;
+            // Everything that was played, against everything that should have been.
+            let played = slot.synth.heard[before..].iter().map(|(frame, note)| (heard + frame - first, *note));
+            let expected = (heard..heard + frames).filter_map(|f| player::melody(f).map(|n| n.map(|n| (f, n))));
+            right = if played.eq(expected.flatten()) { right + 1 } else { 0 };
+        }
+        for question in questions.try_iter() {
+            let answer = match question.split(' ').collect::<Vec<_>>()[..] {
+                ["id"] => slot.panel.id().to_string(),
+                ["synths"] => slot.panel.instances().len().to_string(),
+                // A melody has a note in every second block or so.
+                ["exact"] => (right > 500).to_string(),
+                ["held"] => slot.held().len().to_string(),
+                ["listen", from] => {
+                    let from = Address { instance: from.parse().unwrap(), port: "seq1".into() };
+                    slot.panel.connect(from, slot.port("xmod.notes"), 1.0).is_ok().to_string()
+                }
+                _ => panic!("{question}"),
+            };
+            println!("\n> {answer}");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 struct Synth {
     process: Child,
     questions: ChildStdin,
@@ -157,9 +208,22 @@ impl Synth {
     }
 
     fn command(program: &Path) -> Command {
+        Self::command_for(program, "child")
+    }
+
+    fn command_for(program: &Path, child: &str) -> Command {
         let mut command = Command::new(program);
-        command.args(["--exact", "child", "--ignored", "--nocapture"]);
+        command.args(["--exact", child, "--ignored", "--nocapture"]);
         command
+    }
+
+    fn with_notes(folder: &Path, plays: bool) -> Self {
+        let mut command = Self::command_for(&std::env::current_exe().unwrap(), "child_with_notes");
+        command.env("XMOD_FOLDER", folder);
+        if plays {
+            command.env("XMOD_PLAYS", "1");
+        }
+        Self::run(command)
     }
 
     fn run(mut command: Command) -> Self {
@@ -310,6 +374,25 @@ fn audio_is_exact_and_on_time_between_processes() {
     c.expect("exact", "true");
 }
 
+#[test]
+fn notes_are_exact_between_processes_and_end_with_their_source() {
+    let folder = folder();
+    let (mut a, mut b) = (Synth::with_notes(&folder, true), Synth::with_notes(&folder, false));
+    let id = a.ask("id");
+    b.expect("synths", "2");
+    assert_eq!(b.ask(&format!("listen {id}")), "true");
+    b.expect("exact", "true");
+    // One note of the melody always sounds.
+    b.expect("held", "1");
+    a.kill();
+    b.expect("held", "0");
+    let mut again = Synth::with_notes(&folder, true);
+    let id = again.ask("id");
+    b.expect("synths", "2");
+    assert_eq!(b.ask(&format!("listen {id}")), "true");
+    b.expect("exact", "true");
+}
+
 #[cfg(unix)]
 fn signal(synth: &Synth, name: &str) {
     assert!(Command::new("kill").args([name, &synth.process.id().to_string()]).status().unwrap().success());
@@ -425,6 +508,32 @@ fn an_older_build_takes_part() {
     let mut new = Synth::plugin(&base, &base);
     old.expect("synths", "4");
     new.expect("synths", "4");
+}
+
+/// Ports for notes are newer than some synths. Those do not see them, and everything else works.
+#[test]
+#[ignore = "needs an older build: see `tests/versions.sh`"]
+fn an_older_build_does_not_mind_notes() {
+    let older = PathBuf::from(std::env::var_os("XMOD_OLDER").expect("the older test program"));
+    let folder = folder();
+    let mut old = Synth::start_build(&older, &folder, None);
+    let (mut a, mut b) = (Synth::with_notes(&folder, true), Synth::with_notes(&folder, false));
+    let mut new = Synth::start(&folder, None);
+    for synth in [&mut old, &mut a, &mut b, &mut new] {
+        synth.expect("synths", "4");
+    }
+    let (at_old, at_new, id) = (old.ask("id"), new.ask("id"), a.ask("id"));
+    b.ask(&format!("listen {id}"));
+    b.expect("exact", "true");
+    old.expect("routes", "1");
+    old.ask("send half");
+    new.ask("send half");
+    old.ask(&format!("connect {at_old} {at_new}"));
+    old.ask(&format!("connect {at_new} {at_old}"));
+    old.expect("heard", "0.25");
+    new.expect("heard", "0.25");
+    old.expect("routes", "3");
+    b.expect("exact", "true");
 }
 
 /// Hosts start, crash and hang while others connect. `XMOD_CHAOS_SECONDS` sets how long. Afterwards all is well.

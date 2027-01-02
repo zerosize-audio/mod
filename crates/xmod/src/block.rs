@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 
-use crate::{Fold, Modulate, Note, Ports, SourceInfo, Voice};
+use crate::{Fold, Modulate, Note, Ports, Rate, SourceInfo, Voice, notes::Tap};
 
 /// Which voice a source with [`Fold::Newest`] follows.
 #[derive(Clone, Copy, Default, Debug)]
@@ -35,6 +35,8 @@ pub(crate) struct Buffers {
     pub(crate) taps: Vec<Vec<f32>>,
     pub(crate) wanted: Vec<bool>,
     pub(crate) infos: Vec<Option<SourceInfo>>,
+    /// For each source that sends notes, those of this block.
+    pub(crate) notes: Vec<Option<Tap>>,
     follow: Vec<Follow>,
     /// For each source, every voice.
     heard: Vec<[Heard; 256]>,
@@ -46,12 +48,14 @@ pub(crate) struct Buffers {
 impl Buffers {
     pub(crate) fn new<M: Modulate>(frames: usize) -> Self {
         let (sources, dests) = (M::Source::ALL.len(), M::Dest::ALL.len());
+        let sends_notes = |s: &M::Source| M::source(*s).shared().is_some_and(|i| i.rate == Rate::Notes);
         Self {
             dests: vec![vec![0.0; frames]; dests],
             routed: vec![false; dests],
             taps: vec![vec![0.0; frames]; sources],
             wanted: vec![false; sources],
             infos: M::Source::ALL.iter().map(|s| M::source(*s).shared()).collect(),
+            notes: M::Source::ALL.iter().map(|s| sends_notes(s).then(Tap::new)).collect(),
             follow: vec![Follow::default(); sources],
             heard: vec![[Heard::default(); 256]; sources],
             now: 0,
@@ -78,6 +82,7 @@ impl Buffers {
                 tap[..frames].fill(0.0);
             }
         }
+        self.notes.iter_mut().flatten().for_each(Tap::clear);
         self.now = self.now.wrapping_add(u32::from(frames > 0));
         for f in &mut self.follow {
             (f.before, f.offered, f.likely, f.written) = (None, None, None, false);
@@ -189,6 +194,23 @@ impl<M: Modulate> ModBlock<'_, M> {
             for (y, x) in tap.iter_mut().zip(samples) {
                 *y += x;
             }
+        }
+    }
+
+    /// Sends a note from a source of [`Rate::Notes`]. Its frame counts from the start of this block.
+    ///
+    /// Every note that starts has to end, also when the song stops or jumps. What the others hold is released for you only
+    /// when the route or the whole plugin goes.
+    ///
+    /// # Panics
+    ///
+    /// If the note is not within the block, or if the source is not one of notes.
+    pub fn note(&mut self, source: M::Source, note: Note) {
+        assert!((note.frame() as usize) < self.frames, "the note is within the block");
+        let i = source.index();
+        let tap = self.buffers.notes[i].as_mut().expect("the source is declared with `Rate::Notes`");
+        if self.buffers.wanted[i] {
+            tap.push(note);
         }
     }
 

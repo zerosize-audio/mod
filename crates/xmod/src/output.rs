@@ -4,6 +4,7 @@ use crate::{
     input::Now,
     link::{CHUNK, CONTROL_STEP, Chunk, Head, LaneWriter},
     math::{Glide, Sinc},
+    notes::{Tap, Writing},
 };
 
 /// Samples of a source at the engine's rate: the end of the last block, then this block.
@@ -39,11 +40,18 @@ pub(crate) struct Publisher {
     /// The next position in the lane.
     next: Option<i64>,
     chunk: Chunk,
+    /// Only for a lane of notes.
+    notes: Option<Writing>,
 }
 
 impl Publisher {
     pub(crate) fn new(writer: Box<dyn LaneWriter>) -> Self {
-        Self { writer, first: 0, next: None, chunk: Chunk::EMPTY }
+        Self { writer, first: 0, next: None, chunk: Chunk::EMPTY, notes: None }
+    }
+
+    /// For a source that sends notes.
+    pub(crate) fn of_notes(writer: Box<dyn LaneWriter>) -> Self {
+        Self { notes: Some(Writing::new()), ..Self::new(writer) }
     }
 
     /// Goes on at the engine's position, because the format has changed.
@@ -95,6 +103,34 @@ impl Publisher {
             playing: now.playing,
             rate: now.rate,
             trail,
+        });
+    }
+
+    /// Publishes the notes of one block.
+    pub(crate) fn publish_notes(&mut self, now: &Now<'_>, frames: usize, tap: &Tap) {
+        let Some(mut notes) = self.notes.take() else { return };
+        let start = self.start(now.stream.floor() as i64);
+        let end = ((now.stream + frames as f64 * now.ratio).floor() as i64).max(start);
+        notes.take(tap, now, &(start..end));
+        let size = CHUNK as i64;
+        for n in start.div_euclid(size)..=(end - 1).div_euclid(size) {
+            if self.chunk.position != n * size {
+                self.chunk = Chunk { position: n * size, ..Chunk::EMPTY };
+            }
+            notes.fill(&mut self.chunk, start);
+            // Also one without notes: the reader has to know that there are none.
+            self.writer.chunk(&self.chunk);
+        }
+        self.notes = Some(notes);
+        self.next = Some(end);
+        self.writer.head(&Head {
+            start: self.first,
+            end,
+            stream: now.stream,
+            song: now.song,
+            playing: now.playing,
+            rate: now.rate,
+            trail: u32::from(now.ratio != 1.0),
         });
     }
 

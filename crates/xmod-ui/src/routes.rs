@@ -88,13 +88,18 @@ impl Xmod {
         });
         let mut part = || parts.next().unwrap_or(row);
 
-        let sources = from.map_or(&[][..], |c| &c.sources).iter();
+        // Notes only go to an input for notes, and signals to the others.
+        let source = from.and_then(|c| c.sources.iter().find(|s| s.id == route.from.port)).map(|s| s.rate);
+        let dest = to.and_then(|c| c.dests.iter().find(|d| d.id == route.to.port)).map(|d| d.rate);
+        let of_notes = source.or(dest) == Some(Rate::Notes);
+        let fits = |rate: Rate| (rate == Rate::Notes) == of_notes;
+        let sources = from.map_or(&[][..], |c| &c.sources).iter().filter(|s| fits(s.rate));
         let sources: Vec<_> = sources.map(|s| Port { id: &s.id, group: &s.group, name: &s.name }).collect();
         let shown = words::source(route, from);
         if let Some(port) = choose_port(ui, part(), id.with("from"), &sources, &route.from.port, &shown) {
             new.from.port = port;
         }
-        let dests = to.map_or(&[][..], |c| &c.dests).iter();
+        let dests = to.map_or(&[][..], |c| &c.dests).iter().filter(|d| fits(d.rate));
         let dests: Vec<_> = dests.map(|d| Port { id: &d.id, group: &d.group, name: &d.name }).collect();
         let shown = words::dest(route, to);
         if let Some(port) = choose_port(ui, part(), id.with("to"), &dests, &route.to.port, &shown) {
@@ -154,8 +159,9 @@ fn range(studio: &Studio, to: &Address) -> (f32, Unit) {
 /// A gentle route between two synths: the first slow source to the first destination. `None` if there is none.
 fn new_route(studio: &Studio, (from, to): Cell) -> Option<Route> {
     let sources = &studio.card(from)?.sources;
-    let source = sources.iter().find(|s| s.rate == Rate::Control).or(sources.first())?;
-    let dest = studio.card(to)?.dests.first()?;
+    let is_signal = |rate: Rate| rate != Rate::Notes;
+    let source = sources.iter().find(|s| s.rate == Rate::Control).or(sources.iter().find(|s| is_signal(s.rate)))?;
+    let dest = studio.card(to)?.dests.iter().find(|d| is_signal(d.rate))?;
     let address = |instance, port: &str| Address { instance, port: port.to_owned() };
     Some(Route::new(address(from, &source.id), address(to, &dest.id), 0.25 * dest.max_depth))
 }

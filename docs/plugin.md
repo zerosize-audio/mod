@@ -220,18 +220,16 @@ Either way the notes and the modulation arrive together, because a synth that is
 
 ## 6. What the SDK needs
 
-Nothing has been released with the SDK yet, so this is the cheapest moment to add to it. Neither raises `LAYOUT`.
+The first two are built and described in [design.md](design.md#5-the-trait). `LAYOUT` is still 1.
 
 1. **Names that change while the plugin runs.** Ports are fixed at compile time and that is right: `slot3.k5` must mean the same for ever.
-   But the page should say `3 BASS LINE CHANCE`. A new `Panel::describe(port, group, name, bipolar)` changes the card. Others read
-   the card again whenever it changes, so they need nothing new. A port without a module is marked as unused and left out of the lists.
-2. **Notes as a kind of source.** `Rate::Notes`, a built-in destination `xmod.notes` for every synth, and events in the lanes that exist: a chunk
-   stands for 128 frames and has room for 32 events of four numbers (frame, key, channel, velocity). A receiver asks for them
-   before it renders (`Engine::notes`) and treats them as if the host had sent them. If the source is muted, late or gone, it
-   releases what that route holds.
-   - Each synth has to add that call. One without it shows NEEDS UPDATE on the MIDI page.
-   - I have read the code for this, not tried it. It is the first thing to build.
-3. **Words.** THIS SYNTH on the page should be THIS PLUGIN. Array is not a synth either.
+   But the page should say `3 BASS LINE CHANCE`. `Panel::describe` changes the card, and `Panel::hide` leaves out a port without a module.
+2. **Notes as a kind of source.** `Rate::Notes`, `ModBlock::note` to send them and `Engine::notes` to receive them. Tested: two
+   processes with blocks of any size play each other at the exact frame, and if one is killed, nothing hangs at the other.
+   - Each synth has to call `Panel::accept_notes` and `Engine::notes`. One that does not has no input for notes and shows NEEDS UPDATE on
+     the MIDI page.
+3. **Words.** THIS SYNTH on the page should be THIS PLUGIN. Array is not a synth either. Not done: it changes what users see
+   in every synth.
 
 What fits as it is: a control lane has a value every 32 frames (0.7 ms at 48 kHz), and triggers are held for at least 5 ms, so none is
 lost. 64 lanes is how many different outputs others can listen to at once, of the 80 that there are.
@@ -286,7 +284,7 @@ because hosts read them only once. The value shown has the module's own unit.
 
 | # | Work | Done when |
 |---|---|---|
-| 1 | SDK: names and notes | Two processes: one plays the other's notes at the exact frame, for random blocks. Killing the source leaves no note hanging |
+| 1 | SDK: names and notes. Done | Two processes: one plays the other's notes at the exact frame, for random blocks. Killing the source leaves no note hanging |
 | 2 | Clock, slots, matrix; LFO, ENV, S+H, STEPS | The same output to the last bit for any block size and after any jump. No allocation. Conformance passes |
 | 3 | Plugin with HOME, MODULE, MATRIX, XMOD | It moves and plays a Heliosyn in a test host |
 | 4 | The other 15 modules, MIDI page, MIDI learn | Each has a test of its own and a display |

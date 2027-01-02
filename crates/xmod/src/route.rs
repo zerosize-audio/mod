@@ -193,7 +193,7 @@ pub struct Card {
     pub synth: String,
     /// The synth's version.
     pub version: String,
-    /// What it sends. This never changes while the synth runs, so all copies of the card share it.
+    /// What it sends. This hardly ever changes while the synth runs, so all copies of the card share it.
     #[serde(default, deserialize_with = "known_ports")]
     pub sources: Arc<[SourceCard]>,
     /// What it accepts.

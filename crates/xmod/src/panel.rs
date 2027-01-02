@@ -16,10 +16,11 @@ use std::{
 
 use crate::{
     Address, Card, Curve, DestCard, Edit, Engine, Format, InstanceId, Modulate, Ports, Rate, Route, RouteId,
-    SourceCard, Wait, builtin,
+    SourceCard, Unit, Wait, builtin,
     input::Line,
     link::{ClaimError, Link, LinkError, Outdated},
     loopback::Loopback,
+    notes::{self, NoteRoute},
     output::Publisher,
     plan::{Exchange, Input, Meter, Output, Plan, RouteState},
     route::{Newer, Saved, plain_name},
@@ -122,6 +123,7 @@ impl Studio {
             ports: (sources.iter().flatten().cloned().collect(), dests.iter().flatten().cloned().collect()),
             sources,
             dests,
+            unused: BTreeSet::new(),
             routes,
             newer,
             mute_all: false,
@@ -228,6 +230,7 @@ struct Setting {
     curve: Curve,
     bipolar: bool,
     control: bool,
+    notes: Option<NoteRoute>,
     lead: i64,
 }
 
@@ -281,6 +284,8 @@ struct State {
     /// By index. `None` is not shared.
     sources: Vec<Option<SourceCard>>,
     dests: Vec<Option<DestCard>>,
+    /// The ids of those that mean nothing at the moment. Others do not see them.
+    unused: BTreeSet<String>,
     /// The shared ones, for every card.
     ports: (Arc<[SourceCard]>, Arc<[DestCard]>),
     routes: Vec<Route>,
@@ -463,6 +468,60 @@ impl Panel {
         }
     }
 
+    /// Lets other plugins play notes on this one. By calling it the plugin promises to ask for them with
+    /// [`Engine::notes`]. One that never calls it has no such input.
+    ///
+    /// The input has the id `xmod.notes`. Routes to it start at sources of [`Rate::Notes`]. What they do to
+    /// the notes is in [`Route::notes`].
+    ///
+    /// Call it right after [`join`](Studio::join), before [`wait`](Self::wait).
+    pub fn accept_notes(&self) {
+        {
+            let mut state = self.state();
+            if state.dests.iter().flatten().any(|d| d.id == notes::INPUT) {
+                return;
+            }
+            state.dests.push(Some(DestCard {
+                id: notes::INPUT.into(),
+                group: "SYNTH".into(),
+                name: "NOTES".into(),
+                rate: Rate::Notes,
+                unit: Unit::Normalized,
+                max_depth: 1.0,
+            }));
+            state.share_ports();
+        }
+        self.tick();
+    }
+
+    /// Says what a port is at the moment, for a plugin whose ports change their meaning. What [`Modulate`] says about it
+    /// holds until then. `bipolar` only matters for sources.
+    ///
+    /// The others see it a moment later. Nothing is saved: call it again when a project is loaded. `false` if there is no
+    /// such port.
+    #[allow(clippy::must_use_candidate)]
+    pub fn describe(&self, port: &str, group: &str, name: &str, bipolar: bool) -> bool {
+        let (group, name) = (plain_name(group), plain_name(name));
+        self.state().change_port(port, |state| {
+            for s in state.sources.iter_mut().flatten().filter(|s| s.id == port) {
+                (s.group, s.name, s.bipolar) = (group.clone(), name.clone(), bipolar);
+            }
+            for d in state.dests.iter_mut().flatten().filter(|d| d.id == port) {
+                (d.group, d.name) = (group.clone(), name.clone());
+            }
+            state.unused.remove(port);
+        })
+    }
+
+    /// Hides a port that means nothing at the moment, until it is [described](Self::describe) again. Its routes stay, but
+    /// do nothing. `false` if there is no such port.
+    #[allow(clippy::must_use_candidate)]
+    pub fn hide(&self, port: &str) -> bool {
+        self.state().change_port(port, |state| {
+            state.unused.insert(port.to_owned());
+        })
+    }
+
     /// Renames an instance.
     pub fn rename(&self, synth: InstanceId, name: &str) {
         if let Some(card) = self.inner().link.cards().iter().find(|c| c.id == synth) {
@@ -608,6 +667,27 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Changes what the others see of a port. The SDK's own stay as they are.
+    fn change_port(&mut self, port: &str, change: impl FnOnce(&mut Self)) -> bool {
+        let sources = self.sources.iter().flatten().map(|s| &s.id);
+        let mut all = sources.chain(self.dests.iter().flatten().map(|d| &d.id));
+        if port.starts_with(builtin::PREFIX) || !all.any(|id| id == port) {
+            return false;
+        }
+        change(self);
+        self.share_ports();
+        true
+    }
+
+    /// Makes the lists for cards anew.
+    fn share_ports(&mut self) {
+        let is_used = |id: &str| !self.unused.contains(id);
+        self.ports = (
+            self.sources.iter().flatten().filter(|s| is_used(&s.id)).cloned().collect(),
+            self.dests.iter().flatten().filter(|d| is_used(&d.id)).cloned().collect(),
+        );
     }
 
     fn status(&self, me: InstanceId) -> Vec<RouteStatus> {
@@ -763,15 +843,20 @@ impl State {
         let silent = cards.iter().any(|c| c.mute_all);
         let wire = |route: &Route| {
             let dest = self.dests.iter().position(|d| d.as_ref().is_some_and(|d| d.id == route.to.port))?;
-            let max = self.dests[dest].as_ref()?.max_depth;
+            let DestCard { max_depth: max, rate, .. } = *self.dests[dest].as_ref()?;
             let synth = cards.iter().find(|c| c.id == route.from.instance)?;
             let source = synth.sources.iter().find(|s| s.id == route.from.port)?;
+            let of_notes = rate == Rate::Notes;
+            if self.unused.contains(&route.to.port) || of_notes != (source.rate == Rate::Notes) {
+                return None;
+            }
             let gain = if silent || route.muted { 0.0 } else { route.depth };
             let setting = Setting {
                 gain: crate::math::sane(gain).clamp(-max, max),
                 curve: route.curve,
                 bipolar: source.bipolar,
                 control: source.rate == Rate::Control,
+                notes: of_notes.then(|| route.notes()),
                 lead: i64::from(wait) - i64::from(if synth.id == route.to.instance { wait } else { synth.wait }),
             };
             let lane = synth.lanes.iter().find(|(port, _)| *port == source.id).map(|l| l.1);
@@ -851,11 +936,12 @@ impl State {
                 card.lanes_full = true;
                 break;
             }
-            let Some(info) = &self.sources[source] else { continue };
+            let Some(rate) = self.sources[source].as_ref().map(|s| s.rate) else { continue };
             let serial = RouteId::random().0;
-            if let Ok(writer) = inner.link.create_lane(inner.id, serial, info.rate) {
+            if let Ok(writer) = inner.link.create_lane(inner.id, serial, rate) {
                 let key = self.key();
-                new.insert(key, Publisher::new(writer));
+                let of_notes = rate == Rate::Notes;
+                new.insert(key, if of_notes { Publisher::of_notes(writer) } else { Publisher::new(writer) });
                 self.outputs.insert(source, Sent { key, serial, place: Place::New });
                 changed = true;
             }
@@ -899,7 +985,7 @@ impl State {
             if wired.place == Place::New {
                 wired.place = Place::Sent;
             }
-            let Setting { gain, curve, bipolar, control, lead } = wired.setting;
+            let Setting { gain, curve, bipolar, control, notes, lead } = wired.setting;
             let meter = Arc::clone(&wired.meter);
             plan.inputs.push(Input {
                 key: wired.key,
@@ -908,6 +994,7 @@ impl State {
                 curve,
                 bipolar,
                 control,
+                notes,
                 lead,
                 meter,
                 line,

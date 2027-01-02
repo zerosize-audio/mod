@@ -11,6 +11,7 @@ use crate::{
     builtin::{self, Builtins},
     input::{Line, Now},
     math::{Sinc, soft_limit},
+    notes::Arrivals,
     output::{History, Publisher, Steps},
     plan::{Exchange, Plan, RouteState},
 };
@@ -49,7 +50,9 @@ pub enum Note {
 }
 
 impl Note {
-    pub(crate) fn frame(&self) -> u32 {
+    /// When it happens, in engine frames from the start of the block.
+    #[must_use]
+    pub fn frame(&self) -> u32 {
         match *self {
             Self::On { frame, .. } | Self::Off { frame, .. } => frame,
         }
@@ -80,6 +83,7 @@ pub struct Engine<M: Modulate> {
     from_host: Option<Sinc>,
     window: Vec<f32>,
     signal: Vec<f32>,
+    arrivals: Arrivals,
     synth: PhantomData<fn(M)>,
 }
 
@@ -103,6 +107,7 @@ impl<M: Modulate> Engine<M> {
             from_host: None,
             window: Vec::new(),
             signal: Vec::new(),
+            arrivals: Arrivals::new(),
             synth: PhantomData,
         }
     }
@@ -132,6 +137,7 @@ impl<M: Modulate> Engine<M> {
         let margin = self.from_host.as_ref().map_or(0, |s| 2 * s.half()) + 4;
         self.window = vec![0.0; (frames as f64 * ratio).ceil() as usize + margin];
         self.signal = vec![0.0; frames];
+        self.arrivals.prepare();
         self.plan.inputs.iter_mut().filter_map(|i| i.line.as_mut()).for_each(Line::unlock);
         self.plan.outputs.iter_mut().filter_map(|o| o.publisher.as_mut()).for_each(Publisher::restart);
         self.format = Some(format);
@@ -145,6 +151,33 @@ impl<M: Modulate> Engine<M> {
 
     fn host_stream(&self) -> f64 {
         self.stream.0 + self.format.map_or(0.0, |f| self.stream.1 as f64 * f.host_rate / f.engine_rate)
+    }
+
+    /// Passes on the notes that other plugins play on this one, in order of time. `frame` counts engine frames from the
+    /// start of the block.
+    ///
+    /// Call it once before the frames are rendered, with the clock and the length that [`render`](Self::render) gets
+    /// next, or the sum of the lengths if the plugin cuts the block into pieces. Treat the notes like those of the host,
+    /// but do not delay them by the [wait](crate::Wait): they are in time with the modulation already. Pass them to
+    /// `render` as well.
+    ///
+    /// Nothing comes before the plugin has called [`Panel::accept_notes`](crate::Panel::accept_notes). Every note that
+    /// starts also ends, whatever happens to its source or to the route.
+    pub fn notes(&mut self, clock: Clock, frames: usize, mut play: impl FnMut(Note)) {
+        let Some(format) = self.format.filter(|_| frames > 0) else { return };
+        self.exchange.adopt(&mut self.plan);
+        self.follow_song(clock.playing);
+        let now = Now {
+            stream: self.host_stream(),
+            song: clock.song,
+            playing: clock.playing,
+            rate: format.host_rate,
+            ratio: format.host_rate / format.engine_rate,
+            host_buffer: format.host_buffer as i64,
+            offline: self.offline,
+            sinc: self.from_host.as_ref(),
+        };
+        self.arrivals.receive(&mut self.plan, &now, frames, &mut play);
     }
 
     /// Renders one block of engine frames.
@@ -186,6 +219,15 @@ impl<M: Modulate> Engine<M> {
         }
     }
 
+    fn follow_song(&mut self, playing: bool) {
+        if playing && !self.played {
+            // A source may have been late once, as synths are while they boot. Those that we wait for get a new chance.
+            let waited = self.plan.inputs.iter_mut().filter(|i| i.lead > 0);
+            waited.filter_map(|i| i.line.as_mut()).for_each(Line::unlock);
+        }
+        self.played = playing;
+    }
+
     fn block(
         &mut self,
         synth: &mut M,
@@ -200,12 +242,7 @@ impl<M: Modulate> Engine<M> {
         for note in notes {
             self.buffers.note(note);
         }
-        if clock.playing && !std::mem::replace(&mut self.played, clock.playing) {
-            // A source may have been late once, as synths are while they boot. Those that we wait for get a new chance.
-            let waited = self.plan.inputs.iter_mut().filter(|i| i.lead > 0);
-            waited.filter_map(|i| i.line.as_mut()).for_each(Line::unlock);
-        }
-        self.played = clock.playing;
+        self.follow_song(clock.playing);
         let frames = left.len();
         let mut now = Now {
             stream: self.host_stream(),
@@ -243,6 +280,10 @@ impl<M: Modulate> Engine<M> {
         for output in &mut self.plan.outputs {
             let Some(publisher) = &mut output.publisher else { continue };
             let i = output.source;
+            if let Some(Some(tap)) = self.buffers.notes.get(i) {
+                publisher.publish_notes(&now, frames, tap);
+                continue;
+            }
             let tap = if i < sources { &mut self.buffers.taps[i] } else { &mut self.builtin_taps[i - sources] };
             let (glide, steps) = &mut self.steps[i];
             if *glide > 0 {
@@ -265,7 +306,8 @@ impl<M: Modulate> Engine<M> {
     ) {
         buffers.routed.fill(false);
         let ms = |ms: f64| (ms * 0.001 * now.rate / now.ratio) as u32;
-        for input in &mut plan.inputs {
+        // Notes are asked for by `notes`.
+        for input in plan.inputs.iter_mut().filter(|i| i.notes.is_none()) {
             let Some(line) = &mut input.line else { continue };
             line.set_lead(input.lead);
             let state = line.fetch(now, input.control, window, signal);

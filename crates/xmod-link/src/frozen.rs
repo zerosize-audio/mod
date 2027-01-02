@@ -111,6 +111,7 @@ fn the_words_in_cards_stay() {
     );
     assert_eq!(words(serde_json::to_string(&[Shape::Linear, Shape::Squared, Shape::S]).unwrap()), "[Linear,Squared,S]");
     assert_eq!(words(serde_json::to_string(&[Rate::Control, Rate::Audio]).unwrap()), "[Control,Audio]");
+    assert_eq!(words(serde_json::to_string(&Rate::Notes).unwrap()), "Notes");
     // These travel as numbers.
     let states: Vec<_> = RouteState::ALL.iter().map(|s| (*s as u32, format!("{s:?}"))).collect();
     let expected = ["Waiting", "Live", "Late", "Stopped", "OtherRate", "NoLane"];

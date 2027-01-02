@@ -75,7 +75,9 @@ fn tab(xmod: &mut Xmod, ui: &mut egui::Ui, content: egui::Rect) {
 }
 ```
 
-3. **Call the conformance tests** in the synth's CI, as
+3. **Let others play it**, if it takes notes: call `panel.accept_notes()` after `join`, and `engine.notes(clock, frames, …)`
+   before each block. Treat what comes like notes of the host, but do not delay it. See [docs/design.md](docs/design.md#5-the-trait).
+4. **Call the conformance tests** in the synth's CI, as
    [examples/native](examples/native/tests/conformance.rs) does. They find a parameter without a port, a source that sends
    nothing, a destination that does nothing, a changed id, output that changed although nothing is connected, and a synth that breaks in
    a feedback loop.

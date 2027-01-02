@@ -15,6 +15,9 @@ pub enum Rate {
     Control,
     /// Every sample counts.
     Audio,
+    /// Not a signal: notes that start and end. Only for sources, and for the input that
+    /// [`Panel::accept_notes`](crate::Panel::accept_notes) adds. Plugins that do not know it do not see the port.
+    Notes,
 }
 
 /// Whether a port belongs to the whole synth or to each voice.

@@ -16,7 +16,8 @@ build() {
 meet() { # program, its source
   layout=$(sed -n 's/^pub const LAYOUT: u32 = \([0-9]*\);/\1/p' "$2/crates/xmod-link/src/lib.rs")
   XMOD_OLDER=$1 XMOD_OLDER_LAYOUT=$layout \
-    cargo test --locked -p zerosize-xmod-link --test processes -- --exact an_older_build_takes_part --ignored
+    cargo test --locked -p zerosize-xmod-link --test processes -- --ignored --exact \
+    an_older_build_takes_part an_older_build_does_not_mind_notes
 }
 
 while read -r commit about; do

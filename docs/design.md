@@ -145,7 +145,7 @@ pub struct SourceInfo { pub id: PortId, pub group: &'static str, pub name: &'sta
 pub struct DestInfo   { pub id: PortId, pub group: &'static str, pub name: &'static str, pub rate: Rate, pub scope: Scope,
                         pub unit: Unit, pub max_depth: f32 }
 
-pub enum Rate  { Control, Audio }
+pub enum Rate  { Control, Audio, Notes }
 pub enum Scope { Global, Voice }
 pub enum Fold  { Newest, Sum }                               // how voices become one signal
 pub enum Unit  { Normalized, Semitones, Octaves, Cycles, LinearFm, Gain, Sample }
@@ -158,6 +158,7 @@ impl<M: Modulate> ModBlock<'_, M> {
     pub fn wanted(&self, s: M::Source) -> bool;                                // is anyone listening to this source?
     pub fn tap(&mut self, s: M::Source, v: Option<Voice>, offset: usize, samples: &[f32]);
     pub fn hold(&mut self, s: M::Source, v: Option<Voice>, value: f32);        // one control value for this block
+    pub fn note(&mut self, s: M::Source, note: Note);                          // for a source of `Rate::Notes`
 }
 ```
 
@@ -189,6 +190,25 @@ voice-to-voice routes, and the `Voice` argument is already in the trait so that 
 
 **Stepped values.** Some firmware updates slowly; VXT's envelopes step every 11 ms. The source states that as `glide_ms`
 and the SDK ramps between steps, which delays that source by the same time.
+
+**Notes.** A source of `Rate::Notes` sends notes instead of a signal. A plugin that wants to be played by others calls
+`panel.accept_notes()` once, which adds the input `xmod.notes` to its card, and asks for the notes before it renders:
+
+```rust
+engine.notes(clock, frames, |note| synth.play(note));    // like notes of the host, but never delayed by the wait
+```
+
+- They arrive at the exact frame, and wait like modulation does. Where rates differ, they are at most two frames off.
+- Events travel in the lanes that exist. A chunk stands for 128 host frames and holds up to 32 events of four numbers: frame within the chunk, kind
+  (0 off, 1 on, 2 all off), channel × 128 + key, velocity. More events come a chunk later. Unknown kinds are skipped.
+- The receiver remembers what each route holds, and releases it when the route is muted, changed or removed, and when the source closes or
+  stops for 0.1 s.
+- `Route::notes()` holds a route's channel and transposition, in a field that older builds keep. The depth is the velocity.
+- Notes go only to `xmod.notes`, and signals never do. A plugin that does not call `accept_notes` has the same card as before, and
+  builds from before notes do not see these ports.
+
+**Names that change.** `panel.describe(port, group, name, bipolar)` says what a port is at the moment, and `panel.hide(port)` takes it
+off everybody's lists until it is described again. Ids never change, and routes to a hidden port stay.
 
 **Under the trait** is `Link`: publish a lane at a position, fetch one at a position, and get ready, late or gone. Shared
 memory, the test loopback and a later host bus are three versions of it. Synths never see it.

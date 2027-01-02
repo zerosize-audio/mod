@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
 };
 
-use crate::{Curve, Wait, input::Line, output::Publisher};
+use crate::{Curve, NoteRoute, Wait, input::Line, output::Publisher};
 
 /// How a route is doing.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -61,6 +61,8 @@ pub(crate) struct Input {
     pub(crate) curve: Curve,
     pub(crate) bipolar: bool,
     pub(crate) control: bool,
+    /// Not a signal but notes, and what the route does to them.
+    pub(crate) notes: Option<NoteRoute>,
     /// Host frames by which this synth waits longer than the source's.
     pub(crate) lead: i64,
     pub(crate) meter: Arc<Meter>,

@@ -14,7 +14,7 @@
 use std::{collections::BTreeSet, fmt};
 
 use crate::{
-    Address, DestCard, InstanceId, MAX_ROUTES, Modulate, PortId, Ports, Rate, Route, Share, SourceCard,
+    Address, DestCard, InstanceId, MAX_ROUTES, Modulate, Note, PortId, Ports, Rate, Route, Share, SourceCard,
     block::Buffers,
     builtin,
     link::{CARD, plain_name},
@@ -164,6 +164,13 @@ impl<M: Modulate> Conformance<M> {
             buffers.render(&mut synth, [&mut left, &mut right]);
             output.extend(left.iter().zip(&right).map(|(l, r)| [*l, *r]));
             for (i, seen) in seen.iter_mut().enumerate().filter(|(i, _)| buffers.wanted[*i]) {
+                if let Some(tap) = &buffers.notes[i] {
+                    // Seen as a signal that is 1 whenever a note starts.
+                    let started = tap.notes.iter().filter(|n| matches!(n, Note::On { .. }));
+                    let good = started.clone().all(|n| is_playable(*n));
+                    *seen = (seen.0.min(0.0), seen.1.max(f32::from(u8::from(started.count() > 0))), seen.2 && good);
+                    continue;
+                }
                 for x in &buffers.taps[i] {
                     *seen = (seen.0.min(*x), seen.1.max(*x), seen.2 && x.is_finite());
                 }
@@ -233,6 +240,9 @@ impl<M: Modulate> Conformance<M> {
             }
             if !(info.max_depth.is_finite() && info.max_depth > 0.0) {
                 problems.push(format!("{}: max_depth is {}", info.id.0, info.max_depth));
+            }
+            if info.rate == Rate::Notes {
+                problems.push(format!("{}: notes only go to the input that `Panel::accept_notes` adds", info.id.0));
             }
         }
         let sources = M::Source::ALL.iter().filter_map(|s| M::source(*s).shared()).map(|i| (i.id, i.group, i.name));
@@ -317,7 +327,9 @@ impl<M: Modulate> Conformance<M> {
             // Audio may peak higher when voices add up.
             let limit = if info.rate == Rate::Audio { 16.0 } else { 1.01 };
             let floor = if info.bipolar { -limit } else { -0.01 };
-            if !finite {
+            if !finite && info.rate == Rate::Notes {
+                problems.push(format!("{id}: sends notes that do not exist"));
+            } else if !finite {
                 problems.push(format!("{id}: publishes values that are not numbers"));
             } else if low < floor || high > limit {
                 problems.push(format!("{id}: goes from {low} to {high}, outside {floor} to {limit}"));
@@ -394,6 +406,14 @@ impl<M: Modulate> Conformance<M> {
             alive |= block >= blocks * 3 / 4 && output().any(|x| *x != 0.0);
         }
         if alive { Ok(()) } else { Err("after a feedback loop, the synth stays silent".to_owned()) }
+    }
+}
+
+/// Whether others can play this note as it was meant.
+fn is_playable(note: Note) -> bool {
+    match note {
+        Note::On { key, channel, velocity, .. } => key < 128 && channel < 16 && (0.0..=1.0).contains(&velocity),
+        Note::Off { key, channel, .. } => key < 128 && channel < 16,
     }
 }
 

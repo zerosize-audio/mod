@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use crate::{Card, InstanceId};
+use crate::{Card, InstanceId, Rate, SourceCard};
 
 /// The longest wait, in host frames.
 pub const MAX_WAIT: u32 = 12_288;
@@ -54,14 +54,16 @@ impl Graph {
         if cards.iter().any(|c| c.mute_all) {
             return Self { edges };
         }
-        let sends = |r: &crate::Route| {
+        let sends = |r: &crate::Route, notes: bool| {
             let source = cards.iter().find(|c| c.id == r.from.instance);
             // One that is not open yet counts: a project loads its synths one by one, and some hosts ask only once.
-            source.is_none_or(|c| c.sources.iter().any(|s| s.id == r.from.port))
+            let fits = |s: &SourceCard| s.id == r.from.port && (s.rate == Rate::Notes) == notes;
+            source.is_none_or(|c| c.sources.iter().any(fits))
         };
         for card in cards {
-            let known = |r: &crate::Route| card.dests.iter().any(|d| d.id == r.to.port);
-            for route in card.routes.iter().filter(|r| !r.muted && known(r) && sends(r)) {
+            let known = |r: &crate::Route| card.dests.iter().find(|d| d.id == r.to.port);
+            let moves = |r: &crate::Route| known(r).is_some_and(|d| sends(r, d.rate == Rate::Notes));
+            for route in card.routes.iter().filter(|r| !r.muted && moves(r)) {
                 edges.entry(route.from.instance).or_default().insert(card.id);
             }
         }

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use crate::{
     link::{CHUNK, CONTROL_STEP, Chunk, Head, LaneReader},
     math::{Glide, Sinc, sane_sample},
+    notes::{Event, events},
     plan::RouteState,
 };
 
@@ -57,6 +58,8 @@ pub(crate) struct Line {
     gave_up: bool,
     chunk: Chunk,
     last: f32,
+    /// Everything before this frame of the source's stream was read. Only for notes.
+    read: Option<i64>,
     presence: Glide,
     pub(crate) gain: Glide,
 }
@@ -79,6 +82,7 @@ impl Line {
             gave_up: false,
             chunk: Chunk::EMPTY,
             last: 0.0,
+            read: None,
             presence,
             gain: Glide::default(),
         }
@@ -109,16 +113,15 @@ impl Line {
             return if control { self.newest_value(&head, out) } else { RouteState::OtherRate };
         }
         if moved {
-            // A gap longer than any delay is not lateness: the streams have come apart.
-            if (1..=MAX_DELAY).contains(&self.missing) && self.stalled < 0.1 * now.rate {
-                self.delay += (self.missing + 63) / 64 * 64;
-            } else if self.missing > 0 {
-                self.offset = None;
-            }
-            (self.missing, self.stalled, self.gave_up) = (0, 0.0, false);
+            self.make_up(now);
         }
         let host_frames = out.len() as f64 * now.ratio;
-        let offset = self.align(&head, now, control, host_frames);
+        let look = match (control, now.sinc) {
+            (true, _) => CONTROL_STEP,
+            (false, None) => 0,
+            (false, Some(sinc)) => sinc.half() as i64 + 1,
+        };
+        let offset = self.align(&head, now, look, host_frames);
 
         let start = now.stream + offset as f64 - self.delay as f64;
         let step = if control { CONTROL_STEP as f64 } else { 1.0 };
@@ -168,6 +171,75 @@ impl Line {
         RouteState::Live
     }
 
+    /// The source goes on after something was missing.
+    fn make_up(&mut self, now: &Now<'_>) {
+        // A gap longer than any delay is not lateness: the streams have come apart.
+        if (1..=MAX_DELAY).contains(&self.missing) && self.stalled < 0.1 * now.rate {
+            self.delay += (self.missing + 63) / 64 * 64;
+        } else if self.missing > 0 {
+            self.offset = None;
+        }
+        (self.missing, self.stalled, self.gave_up) = (0, 0.0, false);
+    }
+
+    /// Passes on the notes of a block of this many engine frames. One that comes late is played at once, and none is
+    /// played twice.
+    pub(crate) fn fetch_notes(
+        &mut self,
+        now: &Now<'_>,
+        frames: usize,
+        play: &mut impl FnMut(u32, Event),
+    ) -> RouteState {
+        let Some(head) = self.reader.head().filter(Head::is_plausible) else { return RouteState::Waiting };
+        let moved = head.end != self.seen;
+        self.seen = head.end;
+        if head.rate != now.rate {
+            self.read = None;
+            return RouteState::OtherRate;
+        }
+        if moved {
+            self.make_up(now);
+        }
+        let host_frames = frames as f64 * now.ratio;
+        // Where rates are converted, both sides round.
+        let offset = self.align(&head, now, i64::from(now.sinc.is_some()), host_frames);
+        let start = now.stream + offset as f64 - self.delay as f64;
+        let (first, needed) = (start.floor() as i64, (start + host_frames).floor() as i64);
+        if needed <= head.start {
+            return RouteState::Waiting;
+        }
+        let end = if now.offline { self.wait_for(needed, &head) } else { head.end };
+
+        let from = self.read.unwrap_or(first).max(head.start);
+        let from = if (from - first).abs() <= MAX_DELAY {
+            from
+        } else {
+            // The streams have come apart. Nobody knows what happened in between.
+            play(0, Event::AllOff);
+            first
+        };
+        let until = needed.min(end).max(from);
+        let chunks = from.div_euclid(CHUNK as i64)..=(until - 1).div_euclid(CHUNK as i64);
+        for n in chunks.filter(|_| until > from) {
+            if !self.reader.chunk(n, &mut self.chunk) || self.chunk.position != n * CHUNK as i64 {
+                play(0, Event::AllOff);
+                continue;
+            }
+            for (position, event) in events(&self.chunk).filter(|(p, _)| (from..until).contains(p)) {
+                let frame = ((position as f64 - start) / now.ratio).round().max(0.0);
+                play((frame as u32).min(frames as u32 - 1), event);
+            }
+        }
+        self.read = Some(until);
+
+        if needed <= end {
+            return RouteState::Live;
+        }
+        self.missing = self.missing.max(needed - end);
+        self.stalled += host_frames;
+        if self.stalled < 0.1 * now.rate { RouteState::Late } else { RouteState::Stopped }
+    }
+
     /// A bounce runs as fast as it can, and a source that renders on a worker may need a moment. Returns where its data
     /// ends then.
     fn wait_for(&mut self, needed: i64, head: &Head) -> i64 {
@@ -186,8 +258,8 @@ impl Line {
         end
     }
 
-    /// Finds the constant between the two streams.
-    fn align(&mut self, head: &Head, now: &Now<'_>, control: bool, host_frames: f64) -> i64 {
+    /// Finds the constant between the two streams. `look`: how far past the block we have to read.
+    fn align(&mut self, head: &Head, now: &Now<'_>, look: i64, host_frames: f64) -> i64 {
         // What we render now, we got `lead` frames earlier than the source got what it renders now.
         let streams = (head.stream - now.stream).round() as i64 - self.lead;
         // Two hosts have two songs. Then the song says nothing about our streams.
@@ -209,11 +281,6 @@ impl Line {
             return offset;
         }
         let offset = by_song.unwrap_or(streams);
-        let look = match (control, now.sinc) {
-            (true, _) => CONTROL_STEP,
-            (false, None) => 0,
-            (false, Some(sinc)) => sinc.half() as i64 + 1,
-        };
         (self.offset, self.by_song) = (Some(offset), by_song.is_some());
         self.doubt = (0, 0.0);
         self.missing = 0;

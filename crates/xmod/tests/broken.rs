@@ -313,3 +313,61 @@ fn too_many_ports_are_found() {
     let problems = check.check().unwrap_err().0;
     assert!(problems.iter().any(|p| p.starts_with("the ports and 256 routes take ")), "{:?}", &problems[..3]);
 }
+
+/// Sends what is played on it to others. `BAD`: with a velocity that there is not.
+struct Echo<const BAD: bool>(Vec<Note>, bool);
+
+ports! { enum Played { Notes } }
+ports! { enum Wrong { Notes } }
+
+impl<const BAD: bool> Modulate for Echo<BAD> {
+    type Source = Played;
+    type Dest = Wrong;
+
+    fn source(_: Played) -> Share<SourceInfo> {
+        let (id, group, name, rate) = (PortId("seq"), "SEQ", "NOTES", Rate::Notes);
+        let (scope, fold) = (Scope::Global, Fold::Sum);
+        Share::Shared(SourceInfo { id, group, name, rate, scope, fold, glide_ms: 0.0, bipolar: false })
+    }
+
+    fn dest(_: Wrong) -> Share<DestInfo> {
+        if !BAD {
+            return Share::NotShared { id: PortId("in"), why: "it is the one that the SDK adds" };
+        }
+        let (id, group, name, rate) = (PortId("in"), "SEQ", "IN", Rate::Notes);
+        Share::Shared(DestInfo { id, group, name, rate, scope: Scope::Global, unit: Unit::Normalized, max_depth: 1.0 })
+    }
+
+    fn inventory(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn render(&mut self, block: &mut ModBlock<'_, Self>, [left, right]: [&mut [f32]; 2]) {
+        if block.frames() > 0 {
+            self.0.drain(..).for_each(|note| block.note(Played::Notes, note));
+        }
+        left.fill(f32::from(u8::from(self.1)));
+        right.fill(f32::from(u8::from(self.1)));
+    }
+}
+
+#[test]
+fn sources_of_notes_are_checked() {
+    fn check<const BAD: bool>() -> Result<(), String> {
+        let play = |synth: &mut Echo<BAD>, key: u8, on: bool| {
+            let velocity = if BAD { 64.0 } else { 0.5 };
+            synth.1 = on;
+            synth.0.push(if on {
+                Note::On { frame: 0, key, channel: 0, velocity }
+            } else {
+                Note::Off { frame: 0, key, channel: 0 }
+            });
+        };
+        let check = Conformance::new(|| Echo::<BAD>(Vec::new(), false), play).length(4800, 64).check();
+        check.map_err(|p| p.to_string())
+    }
+    assert_eq!(check::<false>(), Ok(()));
+    let problems = check::<true>().unwrap_err();
+    assert!(problems.contains("seq: sends notes that do not exist"), "{problems}");
+    assert!(problems.contains("in: notes only go to the input"), "{problems}");
+}

@@ -394,3 +394,25 @@ fn a_synth_with_too_many_ports_for_one_list_shows_a_group_at_a_time() {
     screen.frame(vec![]);
     assert!(!screen.has("ALL GROUPS"));
 }
+
+/// The XMOD page is for signals. A synth that takes notes looks on it as it did before.
+#[test]
+fn an_input_for_notes_does_not_show() {
+    let pages = [false, true].map(|notes| {
+        let rack = Rack::new(2);
+        if notes {
+            rack.panels.iter().for_each(Panel::accept_notes);
+        }
+        rack.tick();
+        let mut screen = Screen::new(&rack.panels[0], Skin::STUDIO, 1.0);
+        screen.click(screen.cell("HELIOSYN 1", "VXT 1"));
+        screen.click(screen.find("+ ROUTE", 0));
+        assert_eq!(only(&rack).to, rack.port(1, "pitch"));
+        screen.frame(vec![]);
+        screen.click(screen.find("OSC PITCH", 0));
+        screen.frame(vec![]);
+        assert!(screen.has("CUTOFF"));
+        format!("{:?}", screen.texts())
+    });
+    assert_eq!(pages[0], pages[1]);
+}

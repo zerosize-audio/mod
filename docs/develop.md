@@ -18,11 +18,12 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 | `xmod/tests/timing.rs` | The same output for any host order and block size; rates; loops; late and missing data |
 | `xmod/tests/waits.rs` | Synths that wait for their sources: chains, loops, late sources, and no wait without routes |
 | `xmod/tests/panel.rs` | Routes, UNDO, names, saved projects, copied tracks |
+| `xmod/tests/notes.rs` | Notes from one plugin to another: exact frames, rates, loops, floods, and none that hangs. Ports that change their names |
 | `xmod/tests/voices.rs` | How voices become one signal |
 | `xmod/tests/no_alloc.rs` | Rendering allocates nothing |
 | `xmod/tests/broken.rs` | The conformance tests find every mistake they claim to find |
 | `xmod-link/tests/links.rs` | Lanes, versions side by side, folders that cannot be used, nothing left behind |
-| `xmod-link/tests/processes.rs` | Synths in separate processes: exact audio, waits, a crash, a frozen host, a deleted folder, a copy, the real folder. One starts, crashes, freezes and connects them at random, and all is in order afterwards |
+| `xmod-link/tests/processes.rs` | Synths in separate processes: exact audio and notes, waits, a crash, a frozen host, a deleted folder, a copy, the real folder. One starts, crashes, freezes and connects them at random, and all is in order afterwards |
 | `xmod-link/src/frozen.rs` | The memory's layout, type names, words and texts, and the version of iceoryx2, are what installed synths expect. Fails if they change under the same `LAYOUT` |
 | `xmod-link/src/later.rs` | What a later version may do without a new `LAYOUT`, and how one with a new `LAYOUT` looks to this one. Also the limits: 256 readers, 128 libraries, 256 edits at once, 48 synths, a card of 512 KiB |
 | `xmod-link/tests/versions.sh` | Builds of older commits, listed in `older-builds.txt`, next to this one. Also this commit built by the oldest Rust we support, and with the fields of its structs in random order. Needs the whole Git history |
